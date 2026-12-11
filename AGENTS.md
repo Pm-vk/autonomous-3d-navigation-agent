@@ -19,6 +19,8 @@ Run the offline suite with `python3 -m unittest discover -s tests -v`.
   suite before integration and record actual test results in the handoff.
 - Keep credentials, local environment files, virtual environments and
   generated caches out of Git. Review the staged diff for sensitive data.
-- Verify that origin is private before publishing recruitment materials.
-  Check remote history before pushing. Integrate divergent history through
-  normal Git operations and never force-push or overwrite remote history.
+- Before publishing, review tracked files and reachable history for secrets,
+  personal information, and third-party materials that may require
+  permission. Verify the destination and check remote branches. Integrate
+  divergent history through normal Git operations and never force-push or
+  rewrite history without explicit approval.
