@@ -36,9 +36,9 @@ before accepting any of its routes.
   clearance under the tolerance. Both cases are covered by offline tests.
 - Endpoint identity is exact. The 1e-6 m tolerance applies to physical
   inequalities. Bounds and altitude can be checked at waypoints by convexity.
-- For an empty obstacle set, clearance is unbounded internally. A finite
-  reporting sentinel will be selected during serialization and documented in
-  the README.
+- For an empty obstacle set, clearance is unbounded internally. Result
+  assembly uses the largest finite Python float as its JSON reporting sentinel
+  and describes the clearance as unbounded.
 - Case C has no quoted request. Use the Case A discovery request in a fresh
   session. The B clearance request changes ranking preference while retaining
   the assignment's up-to-three output contract.

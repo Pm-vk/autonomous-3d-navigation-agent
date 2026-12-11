@@ -22,5 +22,6 @@
    environment variables and reproducible commands. Review submission files
    against the requirements mapping before considering optional visualization.
 
-Phases 1 and 2 are implemented and verified offline. See [Phase 2 measurements
-and design](PHASE_2.md). The next implementation phase is LLM orchestration.
+Phases 1–3 are implemented and verified offline. See the [deterministic planning
+engine](PHASE_2.md) and [autonomous agent](PHASE_3.md). Phase 4 integrates the
+CLI, persistent sessions, output files and JSONL logging.
