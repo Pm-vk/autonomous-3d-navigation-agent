@@ -173,6 +173,9 @@ class NavigationTools:
     def update_constraints(self, **changes) -> dict:
         changed = self.state.apply(changes, self.loader)
         self.events.emit("constraints_updated", changed=list(changed), revision=self.state.revision)
+        if "obstacles" in changed:
+            self.events.emit("obstacles_replaced", obstacle_count=len(self.state.scene.obstacles),
+                             revision=self.state.revision)
         return {"changed": list(changed), **self.inspect_constraints()}
 
     def load_obstacles(self, case_id: str) -> dict:
@@ -202,6 +205,8 @@ class NavigationTools:
             state.pool.add(accepted)
             state.invalidate_selection()
         state.candidates.update((cid, checked) for cid, checked, _ in summaries)
+        self.events.emit("candidates_generated", strategy=strategy, attempt=state.attempts,
+                         candidate_count=len(summaries), valid_count=len(accepted))
         return {"attempt": state.attempts, "remaining": MAX_ATTEMPTS - state.attempts,
                 "candidate_count": len(summaries), "valid_count": len(accepted),
                 "candidates": [summary for _, _, summary in summaries[:5]],
@@ -220,6 +225,8 @@ class NavigationTools:
     def check_infeasibility(self) -> dict:
         self.state.proof = prove_infeasible(self.state.scene)
         proof = self.state.proof
+        self.events.emit("infeasibility_checked", proven=proof is not None,
+                         proof_code=proof.code if proof else None)
         return {"proven": proof is not None,
                 "proof": asdict(proof) if proof is not None else None}
 

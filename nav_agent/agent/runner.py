@@ -20,6 +20,8 @@ from .tools import NavigationTools, default_planners
 
 _SYSTEM_PROMPT = Path(__file__).with_name("system_prompt.md").read_text(encoding="utf-8")
 _PROVIDER_CODES = {
+    "PROVIDER_AUTH_FAILURE", "PROVIDER_MODEL_UNAVAILABLE", "PROVIDER_QUOTA_EXHAUSTED",
+    "PROVIDER_RATE_LIMITED", "PROVIDER_TIMEOUT",
     "INVALID_TOOL_BATCH", "MALFORMED_TOOL_CALL", "MOCK_SCRIPT_EXHAUSTED",
     "PROVIDER_NETWORK_FAILURE", "INVALID_PROVIDER_REQUEST", "PROVIDER_RESPONSE_TOO_LARGE",
     "LEGACY_FUNCTION_CALL_UNSUPPORTED", "MALFORMED_PROVIDER_RESPONSE",
@@ -63,8 +65,8 @@ class NavigationAgent:
         self._sleep = sleeper
 
     def run(self, request: str, scene: Scene, *,
-            obstacle_loader: ObstacleLoader | None = None) -> AgentRun:
-        state = AgentState(scene)
+            obstacle_loader: ObstacleLoader | None = None, request_id: str | None = None) -> AgentRun:
+        state = AgentState(scene) if request_id is None else AgentState(scene, request_id=request_id)
         events = Events(state.request_id, self._sink)
         started = monotonic()
         tools = NavigationTools(state, self._planners, self._planning, obstacle_loader, events)
@@ -101,8 +103,8 @@ class NavigationAgent:
             )
             try:
                 calls = self._complete(messages, tools, state, events)
-            except ProviderFailure:
-                return finish(("LLM_FAILURE", "The model could not complete a tool-calling turn."))
+            except ProviderFailure as exc:
+                return finish(("LLM_FAILURE", exc.advice))
             state.lifecycle = "executing_tools"
             exchange = [Message("assistant", calls=calls)] if calls else []
             for call in calls:
@@ -125,6 +127,7 @@ class NavigationAgent:
         for attempt in range(self._config.provider_retries + 1):
             state.provider_calls += 1
             start = monotonic()
+            events.emit("provider_requested", provider_call=state.provider_calls, turn=state.turns)
             try:
                 calls = self._provider.complete(messages, tools.definitions)
                 validate_batch(calls)
@@ -140,7 +143,7 @@ class NavigationAgent:
                             duration_ms=round((monotonic() - start) * 1000, 3))
                 if not exc.transient or attempt == self._config.provider_retries:
                     raise
-                self._retry("provider", attempt, state, events)
+                self._retry("provider", attempt, state, events, exc.retry_after)
             except Exception:
                 events.emit("provider_failure", code="UNEXPECTED_PROVIDER_FAILURE", transient=False)
                 raise ProviderFailure("UNEXPECTED_PROVIDER_FAILURE") from None
@@ -183,8 +186,8 @@ class NavigationAgent:
             except Exception:
                 return respond({"error": "PERMANENT_TOOL_FAILURE"}, fatal=True)
 
-    def _retry(self, target, attempt, state, events):
-        delay = 0.1 * 2**attempt
+    def _retry(self, target, attempt, state, events, retry_after=None):
+        delay = max(0.1 * 2**attempt, retry_after or 0.0)
         state.retries += 1
         events.emit("retry", target=target, retry=attempt + 1, delay_s=delay)
         self._sleep(delay)

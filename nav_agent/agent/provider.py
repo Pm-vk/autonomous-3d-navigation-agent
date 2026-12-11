@@ -16,14 +16,33 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 MAX_BATCH = 16
 MAX_ARGUMENT_BYTES = 8192
 MAX_RESPONSE_BYTES = 1024 * 1024
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+_PROVIDER_ADVICE = {
+    "INVALID_PROVIDER_CONFIGURATION": "Check the model, API endpoint, reasoning effort and timeout configuration.",
+    "INVALID_PROVIDER_TIMEOUT": "LLM_TIMEOUT must be a number between 0 and 120 seconds.",
+    "UNSUPPORTED_PROVIDER_CONFIGURATION": "Select openai, gemini, ollama, or a configured offline mock.",
+    "PROVIDER_AUTH_FAILURE": "The endpoint rejected authentication or project access. Check the credential and permissions.",
+    "PROVIDER_MODEL_UNAVAILABLE": "The model is unavailable to the configured project or endpoint. Check the model name and access.",
+    "PROVIDER_QUOTA_EXHAUSTED": "The project has exhausted its quota or has no allocation for this model.",
+    "PROVIDER_RATE_LIMITED": "The endpoint is temporarily rate limited. Retry after the rate window resets.",
+    "PROVIDER_HTTP_429": "The endpoint returned HTTP 429. Check its quota and rate limits before retrying.",
+    "PROVIDER_TIMEOUT": "The provider request timed out. Check endpoint availability and LLM_TIMEOUT.",
+    "PROVIDER_NETWORK_FAILURE": "The provider could not be reached. Check the endpoint and network.",
+}
+
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, transient: bool = False):
+    def __init__(self, code: str, *, transient: bool = False, retry_after: float | None = None):
         super().__init__(code)
         self.code = code
         self.transient = transient
+        self.retry_after = retry_after
+
+    @property
+    def advice(self) -> str:
+        return _PROVIDER_ADVICE.get(self.code, "The model could not complete a tool-calling turn.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +118,7 @@ class ProviderConfig:
     base_url: str = ""
     api_key: str = field(default="", repr=False)
     timeout: float = 30.0
+    reasoning_effort: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "ProviderConfig":
@@ -106,13 +126,66 @@ class ProviderConfig:
         kind = env.get("LLM_PROVIDER", "openai").lower()
         default_base = {
             "openai": "https://api.openai.com/v1", "ollama": "http://localhost:11434/v1",
+            "gemini": GEMINI_BASE,
         }.get(kind, "")
         try:
             timeout = float(env.get("LLM_TIMEOUT", "30"))
         except ValueError:
             raise ProviderFailure("INVALID_PROVIDER_TIMEOUT") from None
         return cls(kind, env.get("LLM_MODEL", ""), env.get("LLM_BASE_URL") or default_base,
-                   env.get("LLM_API_KEY", ""), timeout)
+                   env.get("LLM_API_KEY", ""), timeout, env.get("LLM_REASONING_EFFORT", "").strip().lower())
+
+
+def _http_failure(exc: HTTPError) -> ProviderFailure:
+    status = exc.code
+    with exc:
+        try:
+            envelope = json.loads(exc.read(16_384))
+            if isinstance(envelope, list):
+                envelope = envelope[0] if envelope else {}
+            error = envelope.get("error", {})
+            code = error.get("code") or error.get("type")
+            provider_status = error.get("status")
+            details = error.get("details", [])
+            quota_ids = [
+                violation.get("quotaId", "").lower() for item in details
+                for violation in item.get("violations", [])
+            ]
+            zero_quota = bool(re.search(r"limit:\s*0\b", error.get("message", ""), re.I))
+            retry_hint = next((item.get("retryDelay") for item in details
+                               if str(item.get("@type", "")).endswith("RetryInfo")), None)
+        except (ValueError, OSError, AttributeError, TypeError, RecursionError):
+            code, provider_status, quota_ids, zero_quota, retry_hint = None, None, [], False, None
+        try:
+            retry_after = float(exc.headers.get("Retry-After", ""))
+            if not math.isfinite(retry_after) or retry_after < 0:
+                retry_after = None
+        except (AttributeError, ValueError, TypeError):
+            retry_after = None
+        if retry_after is None and isinstance(retry_hint, str):
+            seconds = re.fullmatch(r"([0-9]{1,9}(?:\.[0-9]{1,9})?)s", retry_hint)
+            if seconds:
+                retry_after = float(seconds[1])
+
+    if status == 429:
+        if (code in ("insufficient_quota", "billing_hard_limit_reached", "quota_exceeded")
+                or zero_quota or any("perday" in item for item in quota_ids)):
+            return ProviderFailure("PROVIDER_QUOTA_EXHAUSTED")
+        if code == "rate_limit_exceeded" or any(
+            "perminute" in item or "persecond" in item for item in quota_ids
+        ) or retry_after is not None:
+            return ProviderFailure("PROVIDER_RATE_LIMITED",
+                                   transient=retry_after is None or retry_after <= 5,
+                                   retry_after=retry_after)
+        return ProviderFailure("PROVIDER_HTTP_429", transient=True)
+    if status in (401, 403) or provider_status in ("UNAUTHENTICATED", "PERMISSION_DENIED"):
+        return ProviderFailure("PROVIDER_AUTH_FAILURE")
+    if status == 404 or code in ("model_not_found", "model_not_available"):
+        return ProviderFailure("PROVIDER_MODEL_UNAVAILABLE")
+    if status in (400, 422):
+        return ProviderFailure(f"TOOL_REQUEST_REJECTED_HTTP_{status}")
+    return ProviderFailure(f"PROVIDER_HTTP_{status}",
+                           transient=status == 408 or 500 <= status < 600)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -122,7 +195,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class ChatCompletionsProvider:
     def __init__(self, config: ProviderConfig,
-                 transport: Callable[[Request, float], bytes] | None = None):
+                 transport: Callable[[Request, float], bytes] | None = None,
+                 usage_sink: Callable[[dict], None] | None = None):
         try:
             base = urlsplit(config.base_url)
         except ValueError:
@@ -134,8 +208,39 @@ class ChatCompletionsProvider:
                     not 33 <= ord(char) <= 126 for char in config.base_url
                 ) or any(not 33 <= ord(char) <= 126 for char in config.api_key)):
             raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
-        self._config = config
+        effort = config.reasoning_effort
+        if effort not in {"", "none", "minimal", "low", "medium", "high", "xhigh"}:
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
         self._gemini = base.hostname == "generativelanguage.googleapis.com"
+        if config.kind == "gemini" and (not self._gemini or base.scheme != "https"):
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
+        if self._gemini and base.scheme != "https":
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
+        if config.api_key and base.scheme != "https" and base.hostname not in {
+            "localhost", "127.0.0.1", "::1",
+        }:
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
+        model = config.model.lower()
+        if self._gemini and re.search(r"(?:^|/)gemini-(?:2\.5|[34](?:[.-]|$))", model):
+            accepted = {"low", "medium", "high"}
+            if model.startswith("gemini-2.5"):
+                accepted.add("minimal")
+                if "flash" in model:
+                    accepted.add("none")
+            elif model.startswith("gemini-4"):
+                accepted |= {"minimal"}
+                if model.startswith(("gemini-4-neon", "gemini-4-hydrogen")):
+                    accepted.add("xhigh")
+            if effort and effort not in accepted:
+                raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
+            self._effort = effort
+        elif (base.hostname == "api.openai.com" and "-chat-" not in model
+              and re.match(r"(?:gpt-[56](?:[.-]|$)|o[134](?:[.-]|$))", model)):
+            self._effort = effort
+        else:
+            self._effort = ""
+        self._config = config
+        self._usage_sink = usage_sink
         self._endpoint = config.base_url.rstrip("/") + "/chat/completions"
         self._transport = transport if transport is not None else self._read
 
@@ -163,26 +268,27 @@ class ChatCompletionsProvider:
             "messages": [message.wire(include_signature=self._gemini) for message in messages],
             "tools": [tool.wire() for tool in tools], "tool_choice": "auto", "stream": False,
         }
+        if self._effort:
+            body["reasoning_effort"] = self._effort
         try:
             request = Request(self._endpoint, json.dumps(body, allow_nan=False).encode(),
                               headers=headers, method="POST")
             raw = self._transport(request, config.timeout)
         except HTTPError as exc:
-            code = exc.code
-            exc.close()
-            if code in (400, 422):
-                raise ProviderFailure(f"TOOL_REQUEST_REJECTED_HTTP_{code}") from None
-            raise ProviderFailure(f"PROVIDER_HTTP_{code}",
-                                  transient=code in (408, 429) or 500 <= code < 600) from None
-        except (URLError, OSError, HTTPException):
-            raise ProviderFailure("PROVIDER_NETWORK_FAILURE", transient=True) from None
+            raise _http_failure(exc) from None
+        except (URLError, OSError, HTTPException) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            code = "PROVIDER_TIMEOUT" if isinstance(cause, TimeoutError) else "PROVIDER_NETWORK_FAILURE"
+            # A timed-out generation may already have run upstream.
+            raise ProviderFailure(code, transient=code != "PROVIDER_TIMEOUT") from None
         except ValueError:
             raise ProviderFailure("INVALID_PROVIDER_REQUEST") from None
 
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ProviderFailure("PROVIDER_RESPONSE_TOO_LARGE")
         try:
-            message = json.loads(raw)["choices"][0]["message"]
+            envelope = json.loads(raw)
+            message = envelope["choices"][0]["message"]
             if message["role"] != "assistant":
                 raise ValueError
             calls = message.get("tool_calls", [])
@@ -196,6 +302,12 @@ class ChatCompletionsProvider:
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             raise ProviderFailure("MALFORMED_PROVIDER_RESPONSE") from None
         validate_batch(result)
+        usage = envelope.get("usage")
+        if self._usage_sink is not None and isinstance(usage, dict):
+            counts = {key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                      if type(usage.get(key)) is int and usage[key] >= 0}
+            if counts:
+                self._usage_sink(counts)
         return result
 
     def _parse_call(self, call: dict) -> ToolCall:
@@ -226,10 +338,11 @@ class ScriptedProvider:
         return response
 
 
-def build_provider(config: ProviderConfig | None = None, *, mock_script=None) -> Provider:
+def build_provider(config: ProviderConfig | None = None, *, mock_script=None,
+                   usage_sink: Callable[[dict], None] | None = None) -> Provider:
     config = ProviderConfig.from_env() if config is None else config
     if config.kind == "mock" and mock_script is not None:
         return ScriptedProvider(mock_script)
-    if config.kind in {"openai", "ollama"}:
-        return ChatCompletionsProvider(config)
+    if config.kind in {"openai", "gemini", "ollama"}:
+        return ChatCompletionsProvider(config, usage_sink=usage_sink)
     raise ProviderFailure("UNSUPPORTED_PROVIDER_CONFIGURATION")
