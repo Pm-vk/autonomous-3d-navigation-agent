@@ -31,10 +31,16 @@ class ToolCall:
     id: str
     name: str
     arguments: str
+    thought_signature: str | None = field(default=None, repr=False)
 
-    def wire(self) -> dict:
-        return {"id": self.id, "type": "function",
-                "function": {"name": self.name, "arguments": self.arguments}}
+    def wire(self, *, include_signature: bool = True) -> dict:
+        data = {
+            "id": self.id, "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        }
+        if include_signature and self.thought_signature is not None:
+            data["extra_content"] = {"google": {"thought_signature": self.thought_signature}}
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,10 +50,10 @@ class Message:
     calls: tuple[ToolCall, ...] = ()
     call_id: str | None = None
 
-    def wire(self) -> dict:
+    def wire(self, *, include_signature: bool = True) -> dict:
         data = {"role": self.role, "content": self.content}
         if self.calls:
-            data["tool_calls"] = [call.wire() for call in self.calls]
+            data["tool_calls"] = [call.wire(include_signature=include_signature) for call in self.calls]
         if self.call_id is not None:
             data["tool_call_id"] = self.call_id
         return data
@@ -129,6 +135,7 @@ class ChatCompletionsProvider:
                 ) or any(not 33 <= ord(char) <= 126 for char in config.api_key)):
             raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
         self._config = config
+        self._gemini = base.hostname == "generativelanguage.googleapis.com"
         self._endpoint = config.base_url.rstrip("/") + "/chat/completions"
         self._transport = transport if transport is not None else self._read
 
@@ -152,7 +159,8 @@ class ChatCompletionsProvider:
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"
         body = {
-            "model": config.model, "messages": [message.wire() for message in messages],
+            "model": config.model,
+            "messages": [message.wire(include_signature=self._gemini) for message in messages],
             "tools": [tool.wire() for tool in tools], "tool_choice": "auto", "stream": False,
         }
         try:
@@ -184,12 +192,22 @@ class ChatCompletionsProvider:
                 raise ProviderFailure("LEGACY_FUNCTION_CALL_UNSUPPORTED")
             if any(call["type"] != "function" for call in calls):
                 raise ValueError
-            result = tuple(ToolCall(call["id"], call["function"]["name"],
-                                    call["function"]["arguments"]) for call in calls)
+            result = tuple(self._parse_call(call) for call in calls)
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             raise ProviderFailure("MALFORMED_PROVIDER_RESPONSE") from None
         validate_batch(result)
         return result
+
+    def _parse_call(self, call: dict) -> ToolCall:
+        signature = None
+        if self._gemini and "extra_content" in call:
+            extra = call["extra_content"]
+            if isinstance(extra, dict) and isinstance(extra.get("google"), dict):
+                signature = extra["google"].get("thought_signature")
+                if signature is not None and (not isinstance(signature, str) or not signature):
+                    raise ValueError("Invalid Gemini continuation metadata")
+        return ToolCall(call["id"], call["function"]["name"],
+                        call["function"]["arguments"], signature)
 
 
 class ScriptedProvider:

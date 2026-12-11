@@ -41,12 +41,58 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider.complete(history, tools), (first, second))
         self.assertNotIn("local-test-value", repr(config))
 
+    def test_gemini_replays_only_google_signature_on_original_call(self):
+        signature = "opaque-signature-fixture"
+        signed = ToolCall("first", "inspect_scene", "{}").wire()
+        signed["extra_content"] = {"google": {"thought_signature": signature}, "unused": 1}
+        unsigned = ToolCall("second", "get_valid_routes", "{}").wire()
+        requests = []
+
+        def transport(request, timeout):
+            requests.append(json.loads(request.data))
+            return response(signed, unsigned) if len(requests) == 1 else response()
+
+        config = ProviderConfig("openai", "gemini-test",
+                                "https://generativelanguage.googleapis.com/v1beta/openai/")
+        provider = ChatCompletionsProvider(config, transport)
+        prompt = Message("user", "Inspect the scene")
+        calls = provider.complete((prompt,), ())
+        self.assertNotIn(signature, repr(calls))
+        provider.complete((prompt, Message("assistant", calls=calls),
+                           Message("tool", "{}", call_id="first"),
+                           Message("tool", "{}", call_id="second")), ())
+        replay = requests[1]["messages"][1]["tool_calls"]
+        self.assertEqual(replay[0]["extra_content"], {"google": {"thought_signature": signature}})
+        self.assertEqual(replay[1], unsigned)
+        self.assertEqual([message["tool_call_id"] for message in requests[1]["messages"][2:]],
+                         ["first", "second"])
+
+        for kind, url in (("openai", "https://api.openai.com/v1"),
+                          ("ollama", "http://localhost:11434/v1")):
+            def other_transport(request, timeout):
+                assistant = json.loads(request.data)["messages"][0]
+                self.assertNotIn("extra_content", assistant["tool_calls"][0])
+                return response(signed)
+
+            other = ChatCompletionsProvider(ProviderConfig(kind, "test", url), other_transport)
+            parsed = other.complete((Message("assistant", calls=calls),), ())
+            self.assertIsNone(parsed[0].thought_signature)
+
     def test_environment_defaults_and_injected_mock(self):
         for kind, base in (("openai", "https://api.openai.com/v1"),
                            ("ollama", "http://localhost:11434/v1")):
             config = ProviderConfig.from_env({"LLM_PROVIDER": kind, "LLM_MODEL": "demo"})
             self.assertEqual(config.base_url, base)
             self.assertIsInstance(build_provider(config), ChatCompletionsProvider)
+        gemini = ProviderConfig.from_env({
+            "LLM_PROVIDER": "openai", "LLM_MODEL": "gemini-test",
+            "LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "LLM_API_KEY": "google-fixture", "OPENAI_API_KEY": "stale-fixture",
+            "OPENAI_BASE_URL": "https://other.example/v1", "OPENAI_MODEL": "stale-model",
+        })
+        self.assertEqual(gemini.api_key, "google-fixture")
+        self.assertEqual(gemini.model, "gemini-test")
+        self.assertIn("generativelanguage.googleapis.com", gemini.base_url)
         mock = build_provider(ProviderConfig("mock"), mock_script=[()])
         self.assertEqual(mock.complete((), ()), ())
         with self.assertRaises(ProviderFailure):
