@@ -60,12 +60,14 @@ before accepting any of its routes.
 
 ## Phase 5 verification
 
-- Production Gemini completed Case A and the Case B obstacle/altitude
-  update. The standalone verifier confirmed six routes from serialized
-  waypoints, rankings, and session-linked tool events.
-- All four output files conform to the schema. B clearance hit provider
-  quota exhaustion and C was rate limited. The schema-valid error files are archived under `results/live/attempts/`.
-  Both canonical submission paths remain pending confirmed generation quota.
-- A fresh dependency installation passed 73 tests. See the [Phase 5
-  report](PHASE_5.md) for the live trace, attempts, latency and token usage,
-  reproduction commands, and remaining requirements.
+- The production CLI completed A and the B obstacle/altitude update with
+  Gemini 3.8 Flash. Gemini 3.5 Flash-Lite completed the B clearance request
+  and independent C. All four canonical result files pass the schema.
+- The standalone verifier independently confirmed nine serialized routes,
+  ranking, separation, and the Case C wall proof. Session and trace checks
+  confirmed that B clearance retained the Case B obstacles and 4 m cap.
+- The provider limiter spaces calls, counts retries, records throttling and
+  honors server retry deadlines. The offline suite passed 76 tests.
+- Earlier schema-valid provider errors remain in `results/live/attempts/`.
+  See [Phase 5](PHASE_5.md) for measurements and reproduction commands.
+  Final packaging remains pending.

@@ -33,7 +33,11 @@ setting. Reasoning effort is sent on the official Google endpoint for
 recognized Gemini thinking models and on the official OpenAI endpoint for
 recognized reasoning-model families. Ollama and custom compatible endpoints
 use their own defaults. `LLM_TIMEOUT` caps the per-request socket timeout in
-seconds and accepts values above zero through 120. Gemini thought signatures
+seconds and accepts values above zero through 120. Set `LLM_REQUESTS_PER_MINUTE=4` for at most four generation calls
+per rolling minute, with at least 15 seconds between starts, including
+retries. Each CLI process owns its limiter. Leave at least 15 seconds
+between sequential CLI processes and avoid overlapping runs for the same
+project when operating under this cap. Gemini thought signatures
 are replayed on their original tool calls and stay out of logs.
 [Google provider compatibility](https://ai.google.dev/gemini-api/docs/openai) ·
 [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
@@ -79,9 +83,9 @@ submission runs. See [the planner design](docs/PHASE_2.md) and
 
 ## Live submission status
 
-The [Phase 5 report](docs/PHASE_5.md) records verified Gemini runs for Case A
-and the Case B obstacle/altitude update, with the original session retained.
-The clearance request and independent Case C run returned provider errors.
-The [live JSONL trace](logs/live_phase5.jsonl) and the verified A and B results in `results/` preserve the live execution.
-The two schema-valid errors are archived under `results/live/attempts/`.
-The remaining two workflows require confirmed project generation quota.
+All four mandatory production CLI workflows completed. Case A and the Case B
+obstacle/altitude update used Gemini 3.8 Flash. The B clearance request and
+independent Case C used Gemini 3.5 Flash-Lite. The
+[Phase 5 report](docs/PHASE_5.md) records independent verification,
+provider usage, throttling, and both genuine live traces. Earlier provider
+errors remain in `results/live/attempts/`.
