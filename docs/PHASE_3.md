@@ -60,7 +60,7 @@ names, counts and outcome codes. It receives neither raw model arguments
 nor request text. The returned result includes the original request verbatim
 as required, so callers should treat result payloads according to the
 sensitivity of the request. The runner keeps assistant tool calls and drops
-free-text assistant output. Phase 4 owns JSONL persistence.
+free-text assistant output. The [Phase 4 CLI](PHASE_4.md) persists these events as JSONL.
 
 The result reports metric values rounded to three decimals. For an
 obstacle-free route, clearance is infinite internally and represented in JSON
@@ -72,7 +72,7 @@ durable session state and one JSON output per invocation.
 ## Provider configuration
 
 Set the environment variables in the shell or through the deployment
-environment. `.env.example` lists them. Phase 3 does not auto-load dotenv files.
+environment. `.env.example` lists them. The Phase 3 Python API does not auto-load dotenv files. The Phase 4 CLI does.
 
 | Variable | Value |
 | --- | --- |
@@ -136,8 +136,7 @@ and 193.76 ms on the verification run.
 | Same session, greatest clearance | ok | 2 | 18.000 / 3.000 |
 | Independent C | infeasible | 0 | — |
 
-Both B requests reuse the effective scene from the prior call. Session
-persistence is a separate Phase 4 responsibility.
+Both B requests reuse the effective scene from the prior call. The [Phase 4 CLI](PHASE_4.md) persists the session across processes.
 
 Excerpt from the Case A mock execution, with only selected events shown.
 

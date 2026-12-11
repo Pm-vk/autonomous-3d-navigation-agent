@@ -1,46 +1,78 @@
 # Autonomous 3D Navigation AI Agent
 
-The agent plans routes through bounded 3D scenes. A tool-capable model
-chooses actions, and deterministic code checks every route, computes metrics
-and ranks up to three distinct candidates.
+The agent plans routes through bounded 3D scenes. A tool-capable model chooses
+actions, and deterministic code checks each segment, computes metrics, and
+ranks up to three distinct routes.
 
-## Configure a provider
+## Install and configure
 
-Set the values from [`.env.example`](.env.example) in the agent process
-environment. If you keep them in a local `.env`, keep it ignored by Git and
-load it with your deployment environment or a trusted dotenv loader.
-The current Python interface does not load dotenv files automatically.
+Python 3.11 or later on macOS or Linux.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+chmod 600 .env
+```
+
+Set the provider settings in `.env` or the process environment. The CLI
+loads the working directory's `.env` as data. Explicit `LLM_*` process
+variables override values in the file. The loader does not run shell syntax,
+expand variables, or consult legacy variables such as `OPENAI_API_KEY`.
 
 | Provider | Configuration |
 | --- | --- |
-| OpenAI-compatible | Set `LLM_PROVIDER=openai`, `LLM_MODEL` and `LLM_API_KEY`. Set `LLM_BASE_URL` for a custom endpoint. |
-| Ollama | Set `LLM_PROVIDER=ollama` and `LLM_MODEL` to a local tool-capable model. The default base URL is `http://localhost:11434/v1`. |
-| Gemini | Use the OpenAI-compatible provider with the settings below and supply a Gemini API key locally. |
+| Gemini | Set `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.8-flash`, and a Google API key in `LLM_API_KEY`. The default base URL is Google's OpenAI-compatible endpoint. The previous `openai` selector with the Google URL still works. |
+| OpenAI-compatible | Set `LLM_PROVIDER=openai`, a tool-capable `LLM_MODEL`, and an API key where required. Set `LLM_BASE_URL` for a compatible custom endpoint. |
+| Ollama | Set `LLM_PROVIDER=ollama` and a locally installed tool-capable `LLM_MODEL`. The default base URL is `http://localhost:11434/v1`. |
+| Offline mock | Set `LLM_PROVIDER=mock` and point `LLM_MOCK_SCRIPT` at a JSON script of tool-call batches. |
 
-```dotenv
-LLM_PROVIDER=openai
-LLM_MODEL=gemini-3.8-flash
-LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-LLM_API_KEY=
-LLM_TIMEOUT=60
-```
+For Gemini, `LLM_REASONING_EFFORT=low` sends Google's compatible low reasoning
+setting. Reasoning effort is sent on the official Google endpoint for
+recognized Gemini thinking models and on the official OpenAI endpoint for
+recognized reasoning-model families. Ollama and custom compatible endpoints
+use their own defaults. `LLM_TIMEOUT` caps the per-request socket timeout in
+seconds and accepts values above zero through 120. Gemini thought signatures
+are replayed on their original tool calls and stay out of logs.
+[Google provider compatibility](https://ai.google.dev/gemini-api/docs/openai) ·
+[OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
-Choose a tool-capable model available to your Google API project. The adapter
-reads the `LLM_*` settings, so variables such as `OPENAI_API_KEY` and
-`OPENAI_BASE_URL` do not override them. If your process already has
-`LLM_*` variables, ensure the launcher supplies the intended values.
-Gemini tool-call signatures are replayed on their original calls and stay
-out of logs. [Google OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)
-and [thought signatures](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures).
-
-See [Phase 3](docs/PHASE_3.md) for Python usage, tool definitions and
-architecture. See [Phase 2](docs/PHASE_2.md) for the planning engine,
-benchmarks and limitations.
-
-## Test offline
+## Run
 
 ```sh
-python3 -m unittest discover -s tests -q
+python run.py --scene datasets/case_a.json --request "Find three routes and recommend the shortest." --out result.json
 ```
 
-Installing `jsonschema` enables schema checks within the integration tests.
+Add `--session session.json` to carry effective constraints across processes.
+Keep passing the original scene path. Result files are checked against the
+supplied Draft 2020-12 schema and atomically replaced. The command returns
+0 whenever it writes a compliant result, including an `error` result, and
+nonzero when it cannot write one. Structured events append to
+`logs/agent.jsonl` from the working directory.
+
+```mermaid
+flowchart LR
+    CLI --> Config[Provider configuration]
+    CLI --> Session[Versioned session]
+    Config --> Agent[Tool-calling agent]
+    Session --> Agent
+    Agent --> Tools[Deterministic planning and validation]
+    Agent --> Result[Schema check and atomic result file]
+    Agent --> Logs[JSONL execution events]
+    Result --> Session
+```
+
+## Verify offline
+
+```sh
+python -m unittest discover -s tests -q
+python scripts/mock_workflows.py --out-dir /tmp/navigation-mock
+```
+
+The mock script runs four independent CLI processes, sharing one session
+for the first three requests. Its outputs are visibly labeled as offline.
+See [Phase 4](docs/PHASE_4.md) for the session format, error and rollback
+semantics, logging, ranking audit, and commands prepared for the live
+submission runs. See [the planner design](docs/PHASE_2.md) and
+[agent design](docs/PHASE_3.md) for algorithms, measured scaling, and limits.

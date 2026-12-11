@@ -22,6 +22,7 @@
    environment variables and reproducible commands. Review submission files
    against the requirements mapping before considering optional visualization.
 
-Phases 1–3 are implemented and verified offline. See the [deterministic planning
-engine](PHASE_2.md) and [autonomous agent](PHASE_3.md). Phase 4 integrates the
-CLI, persistent sessions, output files and JSONL logging.
+Phases 1–4 are implemented and verified offline. See the [deterministic planning
+engine](PHASE_2.md), [autonomous agent](PHASE_3.md) and [production CLI with
+persistent sessions](PHASE_4.md). Phase 5 runs the live submission sequence
+and checks the resulting artifacts.

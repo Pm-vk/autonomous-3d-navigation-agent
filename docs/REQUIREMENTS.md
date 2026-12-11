@@ -17,7 +17,7 @@ before accepting any of its routes.
 | PDF §5, schema | Write one schema-valid result per request. Include verbatim request, applied constraints, metrics, rank, recommended ID, attempts, explanation and conditional payloads. | Validate each emitted status against the preserved schema and test semantic invariants such as contiguous ranks, valid routes and matching recommendation. | 4–5 |
 | PDF §5, schema | Three routes means ok. One or two means partial with justified shortfall. Zero routes means proven infeasible, not_found after 12 attempts without proof, or error for malformed input or unrecovered failures. | Test all statuses, full-wall proof, invalid endpoints, distance bound, narrow corner gaps and search failure without proof. | 2–5 |
 | PDF §§6–7 | Support required CLI plus optional session. Retain all unchanged constraints and resolve case references in the original scene directory. Exit 0 when result is written. | Run CLI against temporary output/session files. Check sequential obstacle/altitude and preference changes, reused route revalidation, malformed input and exit codes. | 4–5 |
-| PDF §8 | Support OpenAI-compatible and Ollama through one provider setting. Keep keys out of the project. Run offline tests with stub. | Assert configuration and provider factory behavior without network. Exercise success, invalid routes, infeasibility, malformed input and simulated failure. | 3–5 |
+| PDF §8 | Support OpenAI-compatible and Ollama through one provider setting. Keep keys out of Git. Run offline tests with stub. | Assert Gemini alias and reasoning effort, secure dotenv precedence, provider errors and mock CLI execution without network. | 3–5 |
 | PDF §§7–8 | Log tool calls, retries, validation and decisions. Include sample logs from actual runs. | Parse JSONL and reconcile attempt and retry totals with the result. | 4–5 |
 | PDF §9 | Deliver four actual outputs for A, B, B clearance, and C. Use the same session for A and both B requests. | Run required CLI sequence with a live LLM. Verify output schema, routes, session retention and Case C reasoning. | 5 |
 | PDF §8 and master prompt | README with setup, usage, test command, workflow, algorithms, assumptions and limitations. Include dependency and env templates, ignore rules and AGENTS.md. | Run documented commands and inspect repository for credentials and unsupported claims. | 6 |
@@ -47,3 +47,13 @@ before accepting any of its routes.
   alone do not certify such coverage.
 - Reserve budget-exhaustion results for all 12 attempts. A separate agent
   turn cap reached earlier with no justified final result is an LLM failure.
+
+## Phase 4 verification
+
+- The CLI integration suite launches separate processes for all four mock
+  workflows and validates every result against the supplied schema.
+- Result tests cover `ok`, `partial`, `not_found`, `infeasible` and `error`,
+  including corrupted sessions, rollback, bounded tool retries and exit codes.
+- The Case A ranking regression uses full-precision secondary clearance.
+- Prepared live commands and labeled offline artifacts are linked in
+  [Phase 4](PHASE_4.md). The separate live submission runs remain Phase 5 work.
