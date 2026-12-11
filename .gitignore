@@ -22,3 +22,5 @@ build/
 /logs/*.jsonl
 /session.json
 /result.json
+/results/live/navigation_session.json
+/results/live/navigation_session.json.lock

@@ -26,3 +26,7 @@ Phases 1–4 are implemented and verified offline. See the [deterministic planni
 engine](PHASE_2.md), [autonomous agent](PHASE_3.md) and [production CLI with
 persistent sessions](PHASE_4.md). Phase 5 runs the live submission sequence
 and checks the resulting artifacts.
+
+[Phase 5 evidence](PHASE_5.md) is available for the two completed live
+workflows. The B clearance and C workflows remain blocked on provider quota
+and rate limits.

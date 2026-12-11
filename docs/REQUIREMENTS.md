@@ -57,3 +57,15 @@ before accepting any of its routes.
 - The Case A ranking regression uses full-precision secondary clearance.
 - Prepared live commands and labeled offline artifacts are linked in
   [Phase 4](PHASE_4.md). The separate live submission runs remain Phase 5 work.
+
+## Phase 5 verification
+
+- Production Gemini completed Case A and the Case B obstacle/altitude
+  update. The standalone verifier confirmed six routes from serialized
+  waypoints, rankings, and session-linked tool events.
+- All four output files conform to the schema. B clearance hit provider
+  quota exhaustion and C was rate limited. Their error files do not
+  satisfy the live workflow acceptance criteria.
+- A fresh dependency installation passed 73 tests. See the [Phase 5
+  report](PHASE_5.md) for the live trace, attempts, latency and token usage,
+  reproduction commands, and remaining requirements.

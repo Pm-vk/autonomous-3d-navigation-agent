@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "scene_id": "A",
+  "request": "Now find the route with the greatest clearance among the feasible routes.",
+  "preference": "shortest",
+  "constraints_applied": {
+    "start": [
+      1.0,
+      5.0,
+      2.0
+    ],
+    "goal": [
+      9.0,
+      5.0,
+      2.0
+    ],
+    "max_altitude": 4.0,
+    "max_distance": 30.0,
+    "clearance": 0.5,
+    "obstacle_ids": [
+      "O1",
+      "O2"
+    ]
+  },
+  "routes": [],
+  "recommended_route_id": null,
+  "attempts": 0,
+  "max_attempts": 12,
+  "status": "error",
+  "error": {
+    "code": "LLM_FAILURE",
+    "message": "The project has exhausted its quota or has no allocation for this model."
+  },
+  "explanation": "The project has exhausted its quota or has no allocation for this model."
+}
