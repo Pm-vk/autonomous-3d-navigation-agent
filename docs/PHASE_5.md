@@ -3,10 +3,30 @@
 Phase 5 is blocked on Gemini quota. A and the B obstacle/altitude request
 completed with `gemini-3.8-flash`. The B clearance request failed before tool
 selection with `PROVIDER_QUOTA_EXHAUSTED`, and the independent C request
-failed before tool selection with `PROVIDER_RATE_LIMITED`. All four CLI
-outputs pass the supplied schema, including the two error outputs. No mock
-output was substituted. The authenticated project must have usable quota to
+failed before tool selection with `PROVIDER_RATE_LIMITED`. All four CLI outputs passed the
+supplied schema. The two error outputs are now archived under
+[`results/live/attempts/`](../results/live/attempts), leaving their submission
+paths open for completed live runs. No mock output was substituted. The authenticated project must have usable quota to
 finish the two remaining workflows.
+
+## Quota follow-up
+
+A read-only model catalog request authenticated with the configured Gemini
+key still listed `gemini-3.8-flash` and the tool-capable
+`gemini-3.1-flash-lite`. Catalog listing confirms model discovery. The
+project's remaining generation quota could not be verified because the
+authenticated AI Studio dashboard was inaccessible from this environment.
+No generation requests were sent during this follow-up, and the saved A
+and B results and live trace remained byte-for-byte unchanged. The existing
+session still matches the full expected B scene.
+
+If the project shows available free-tier quota for the alternative, it uses
+`LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.1-flash-lite`,
+`LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`,
+`LLM_REASONING_EFFORT=low` and `LLM_TIMEOUT=120`. No provider, model
+configuration, or billing setting was changed.
+[Google project rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) ·
+[Flash-Lite capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite)
 
 ## Production commands
 

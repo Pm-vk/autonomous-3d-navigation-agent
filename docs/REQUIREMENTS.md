@@ -64,8 +64,8 @@ before accepting any of its routes.
   update. The standalone verifier confirmed six routes from serialized
   waypoints, rankings, and session-linked tool events.
 - All four output files conform to the schema. B clearance hit provider
-  quota exhaustion and C was rate limited. Their error files do not
-  satisfy the live workflow acceptance criteria.
+  quota exhaustion and C was rate limited. The schema-valid error files are archived under `results/live/attempts/`.
+  Both canonical submission paths remain pending confirmed generation quota.
 - A fresh dependency installation passed 73 tests. See the [Phase 5
   report](PHASE_5.md) for the live trace, attempts, latency and token usage,
   reproduction commands, and remaining requirements.

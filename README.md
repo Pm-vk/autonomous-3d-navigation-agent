@@ -82,6 +82,6 @@ submission runs. See [the planner design](docs/PHASE_2.md) and
 The [Phase 5 report](docs/PHASE_5.md) records verified Gemini runs for Case A
 and the Case B obstacle/altitude update, with the original session retained.
 The clearance request and independent Case C run returned provider errors.
-The [live JSONL trace](logs/live_phase5.jsonl) and schema-checked outputs
-in `results/` preserve what actually happened. The remaining two successful
-workflows require available project quota.
+The [live JSONL trace](logs/live_phase5.jsonl) and the verified A and B results in `results/` preserve the live execution.
+The two schema-valid errors are archived under `results/live/attempts/`.
+The remaining two workflows require confirmed project generation quota.

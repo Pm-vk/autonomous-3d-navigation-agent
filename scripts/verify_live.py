@@ -203,8 +203,14 @@ def verify_trace(path, directory):
         require(len(completed) == 1, "Trace request has no unique completion event")
         if completed[0]["status"] != "error":
             successful.append((events, completed[0]))
-    results = [(name, read(directory / name)) for name in WORKFLOWS]
-    results = [(name, result) for name, result in results if result["status"] != "error"]
+    results = []
+    for name in WORKFLOWS:
+        try:
+            result = read(directory / name)
+        except FileNotFoundError:
+            continue
+        if result["status"] != "error":
+            results.append((name, result))
     require(len(successful) == len(results), "Trace and result counts disagree")
     sessions = {}
     for (name, result), (events, completed) in zip(results, successful):
@@ -253,6 +259,9 @@ def main():
     for filename, (_, request) in WORKFLOWS.items():
         try:
             report = verify(read(args.directory / filename), expected_scene(filename), request, validator)
+        except FileNotFoundError:
+            print(f"{filename}: PENDING: no submission result", file=sys.stderr)
+            failed = True
         except (ValueError, OSError, ValidationError) as exc:
             print(f"{filename}: FAIL: {exc}", file=sys.stderr)
             failed = True
