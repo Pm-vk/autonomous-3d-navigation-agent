@@ -33,9 +33,13 @@ def segment_box_distance(start: Point, end: Point, box: Box) -> float:
                 if 0.0 < t < 1.0:
                     cuts.add(t)
 
+    def coordinate_at(origin: float, finish: float, t: float) -> float:
+        # Interpolating a constant coordinate can introduce a spurious ULP.
+        return origin if origin == finish else (1.0 - t) * origin + t * finish
+
     def distance_at(t: float) -> float:
         return math.hypot(*(
-            _axis_gap((1.0 - t) * origin + t * finish, lower, upper)
+            _axis_gap(coordinate_at(origin, finish, t), lower, upper)
             for origin, finish, lower, upper in axes
         ))
 
@@ -46,7 +50,7 @@ def segment_box_distance(start: Point, end: Point, box: Box) -> float:
         offsets = []
         slopes = []
         for (origin, finish, lower, upper), slope in zip(axes, directions):
-            coordinate = (1.0 - middle) * origin + middle * finish
+            coordinate = coordinate_at(origin, finish, middle)
             if coordinate < lower:
                 offsets.append(coordinate - lower)
                 slopes.append(slope)
