@@ -63,6 +63,7 @@ def _run(args, source, repo, logger, request_id, writer, *, planners=None) -> di
                 env = load_environment(Path(".env"))
                 provider = configured_provider(
                     env, usage_sink=lambda usage: logger.event("provider_usage", **usage),
+                    transport_sink=lambda data: logger.event("provider_transport", **data),
                 )
                 outcome = NavigationAgent(provider, planners=planners, event_sink=logger).run(
                     args.request, scene, obstacle_loader=DirectoryObstacles(session.directory),

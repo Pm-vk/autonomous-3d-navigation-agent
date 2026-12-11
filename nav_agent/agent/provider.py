@@ -7,11 +7,15 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.client import HTTPException
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 from time import monotonic
 from typing import Literal, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .rate_limit import GenerationPacer
 
 MAX_BATCH = 16
 MAX_ARGUMENT_BYTES = 8192
@@ -119,6 +123,7 @@ class ProviderConfig:
     api_key: str = field(default="", repr=False)
     timeout: float = 30.0
     reasoning_effort: str = ""
+    requests_per_minute: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "ProviderConfig":
@@ -132,11 +137,15 @@ class ProviderConfig:
             timeout = float(env.get("LLM_TIMEOUT", "30"))
         except ValueError:
             raise ProviderFailure("INVALID_PROVIDER_TIMEOUT") from None
+        rpm = env.get("LLM_REQUESTS_PER_MINUTE", "").strip()
+        if rpm and (not re.fullmatch(r"[0-9]{1,4}", rpm) or not 1 <= int(rpm) <= 1000):
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
         return cls(kind, env.get("LLM_MODEL", ""), env.get("LLM_BASE_URL") or default_base,
-                   env.get("LLM_API_KEY", ""), timeout, env.get("LLM_REASONING_EFFORT", "").strip().lower())
+                   env.get("LLM_API_KEY", ""), timeout, env.get("LLM_REASONING_EFFORT", "").strip().lower(),
+                   int(rpm) if rpm else None)
 
 
-def _http_failure(exc: HTTPError) -> ProviderFailure:
+def _http_failure(exc: HTTPError, *, retry_ceiling: float = 5) -> ProviderFailure:
     status = exc.code
     with exc:
         try:
@@ -156,12 +165,20 @@ def _http_failure(exc: HTTPError) -> ProviderFailure:
                                if str(item.get("@type", "")).endswith("RetryInfo")), None)
         except (ValueError, OSError, AttributeError, TypeError, RecursionError):
             code, provider_status, quota_ids, zero_quota, retry_hint = None, None, [], False, None
+        header = exc.headers.get("Retry-After", "") if exc.headers is not None else ""
         try:
-            retry_after = float(exc.headers.get("Retry-After", ""))
+            retry_after = float(header)
             if not math.isfinite(retry_after) or retry_after < 0:
                 retry_after = None
         except (AttributeError, ValueError, TypeError):
             retry_after = None
+            if header:
+                try:
+                    deadline = parsedate_to_datetime(header)
+                    if deadline.tzinfo is not None:
+                        retry_after = max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+                except (ValueError, TypeError, OverflowError):
+                    pass
         if retry_after is None and isinstance(retry_hint, str):
             seconds = re.fullmatch(r"([0-9]{1,9}(?:\.[0-9]{1,9})?)s", retry_hint)
             if seconds:
@@ -175,7 +192,7 @@ def _http_failure(exc: HTTPError) -> ProviderFailure:
             "perminute" in item or "persecond" in item for item in quota_ids
         ) or retry_after is not None:
             return ProviderFailure("PROVIDER_RATE_LIMITED",
-                                   transient=retry_after is None or retry_after <= 5,
+                                   transient=retry_after is None or retry_after <= retry_ceiling,
                                    retry_after=retry_after)
         return ProviderFailure("PROVIDER_HTTP_429", transient=True)
     if status in (401, 403) or provider_status in ("UNAUTHENTICATED", "PERMISSION_DENIED"):
@@ -185,7 +202,9 @@ def _http_failure(exc: HTTPError) -> ProviderFailure:
     if status in (400, 422):
         return ProviderFailure(f"TOOL_REQUEST_REJECTED_HTTP_{status}")
     return ProviderFailure(f"PROVIDER_HTTP_{status}",
-                           transient=status == 408 or 500 <= status < 600)
+                           transient=(status == 408 or 500 <= status < 600)
+                           and (retry_after is None or retry_after <= retry_ceiling),
+                           retry_after=retry_after)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -196,7 +215,8 @@ class _NoRedirect(HTTPRedirectHandler):
 class ChatCompletionsProvider:
     def __init__(self, config: ProviderConfig,
                  transport: Callable[[Request, float], bytes] | None = None,
-                 usage_sink: Callable[[dict], None] | None = None):
+                 usage_sink: Callable[[dict], None] | None = None,
+                 transport_sink: Callable[[dict], None] | None = None):
         try:
             base = urlsplit(config.base_url)
         except ValueError:
@@ -241,6 +261,11 @@ class ChatCompletionsProvider:
             self._effort = ""
         self._config = config
         self._usage_sink = usage_sink
+        self._transport_sink = transport_sink
+        rpm = config.requests_per_minute
+        if rpm is not None and (type(rpm) is not int or not 1 <= rpm <= 1000):
+            raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
+        self._pacer = GenerationPacer(rpm) if rpm is not None else None
         self._endpoint = config.base_url.rstrip("/") + "/chat/completions"
         self._transport = transport if transport is not None else self._read
 
@@ -273,9 +298,18 @@ class ChatCompletionsProvider:
         try:
             request = Request(self._endpoint, json.dumps(body, allow_nan=False).encode(),
                               headers=headers, method="POST")
-            raw = self._transport(request, config.timeout)
+            waited = self._pacer.acquire() if self._pacer is not None else 0.0
+            started = monotonic()
+            try:
+                raw = self._transport(request, config.timeout)
+            finally:
+                if self._transport_sink is not None:
+                    self._transport_sink({
+                        "throttle_wait_ms": round(waited * 1000, 3),
+                        "http_duration_ms": round((monotonic() - started) * 1000, 3),
+                    })
         except HTTPError as exc:
-            raise _http_failure(exc) from None
+            raise _http_failure(exc, retry_ceiling=120 if self._pacer is not None else 5) from None
         except (URLError, OSError, HTTPException) as exc:
             cause = exc.reason if isinstance(exc, URLError) else exc
             code = "PROVIDER_TIMEOUT" if isinstance(cause, TimeoutError) else "PROVIDER_NETWORK_FAILURE"
@@ -306,6 +340,11 @@ class ChatCompletionsProvider:
         if self._usage_sink is not None and isinstance(usage, dict):
             counts = {key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
                       if type(usage.get(key)) is int and usage[key] >= 0}
+            response_model = envelope.get("model")
+            if (isinstance(response_model, str)
+                    and (response_model == config.model or response_model.startswith(config.model + "-"))
+                    and (not config.api_key or config.api_key not in response_model)):
+                counts["model"] = response_model
             if counts:
                 self._usage_sink(counts)
         return result
@@ -339,10 +378,11 @@ class ScriptedProvider:
 
 
 def build_provider(config: ProviderConfig | None = None, *, mock_script=None,
-                   usage_sink: Callable[[dict], None] | None = None) -> Provider:
+                   usage_sink: Callable[[dict], None] | None = None,
+                   transport_sink: Callable[[dict], None] | None = None) -> Provider:
     config = ProviderConfig.from_env() if config is None else config
     if config.kind == "mock" and mock_script is not None:
         return ScriptedProvider(mock_script)
     if config.kind in {"openai", "gemini", "ollama"}:
-        return ChatCompletionsProvider(config, usage_sink=usage_sink)
+        return ChatCompletionsProvider(config, usage_sink=usage_sink, transport_sink=transport_sink)
     raise ProviderFailure("UNSUPPORTED_PROVIDER_CONFIGURATION")
