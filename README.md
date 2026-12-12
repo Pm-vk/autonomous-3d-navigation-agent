@@ -106,10 +106,18 @@ and waypoint inspection. Focus the viewport and use arrows to orbit,
 `1`–`3` for camera presets, or `F` for fullscreen.
 
 To submit a natural-language request to your configured provider, start
-the server with `--enable-live`. Each submitted mission invokes the
-production CLI with isolated local output, session, and logs. New live
-missions start from the selected dataset, while the recorded B workflows
-show the original shared-session results. When using a project-wide rate
-cap, leave the configured interval between separately launched missions.
+the server with `--enable-live`. Each submitted mission invokes the production CLI, with isolated output
+and incremental execution logs. Recorded B workflows show the original
+shared-session results. Live mode observes the configured request spacing
+between missions launched from the same workspace.
 
 Browser captures are in [frontend/screenshots](frontend/screenshots).
+
+For live mode, stop the previous workspace with Ctrl+C and start it again
+with `python scripts/serve_frontend.py --enable-live`. If port 8765 is occupied
+by another service, add `--port 8766` and open the URL printed by the server.
+The live workspace keeps one temporary session per browser tab and base
+dataset until the server stops. Keep the same base dataset selected for
+follow-up requests. Recorded and mock replays leave those sessions alone.
+The amber clearance overlay shows a horizontal slice at each obstacle's
+mid-height. Deterministic 3D validation continues to govern route validity.

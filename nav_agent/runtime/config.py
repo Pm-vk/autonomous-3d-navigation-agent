@@ -86,7 +86,7 @@ def _mock_script(path: str) -> list:
         raise ConfigurationError("The offline mock script is missing or malformed.") from None
 
 
-def configured_provider(env: Mapping[str, str], *, usage_sink=None, transport_sink=None):
+def configured_provider(env: Mapping[str, str], *, usage_sink=None, transport_sink=None, wait_sink=None):
     config = ProviderConfig.from_env(env)
     if config.kind == "mock":
         path = env.get("LLM_MOCK_SCRIPT")
@@ -100,4 +100,4 @@ def configured_provider(env: Mapping[str, str], *, usage_sink=None, transport_si
     if (config.kind == "gemini" or hostname in {"api.openai.com", "generativelanguage.googleapis.com"}
             ) and not config.api_key:
         raise ConfigurationError("LLM_API_KEY is required for the selected hosted endpoint.")
-    return build_provider(config, usage_sink=usage_sink, transport_sink=transport_sink)
+    return build_provider(config, usage_sink=usage_sink, transport_sink=transport_sink, wait_sink=wait_sink)

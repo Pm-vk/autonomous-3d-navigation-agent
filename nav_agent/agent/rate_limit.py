@@ -13,7 +13,7 @@ class GenerationPacer:
         self._starts: deque[float] = deque()
         self._lock = Lock()
 
-    def acquire(self) -> float:
+    def acquire(self, on_wait=None) -> float:
         """Reserve one request slot and return the elapsed wait in seconds."""
         with self._lock:
             began = now = self._clock()
@@ -26,5 +26,7 @@ class GenerationPacer:
                 if now >= ready:
                     self._starts.append(now)
                     return now - began
+                if on_wait is not None:
+                    on_wait(ready - now)
                 self._sleep(ready - now)
                 now = self._clock()

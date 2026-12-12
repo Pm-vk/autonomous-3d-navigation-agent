@@ -64,6 +64,7 @@ def _run(args, source, repo, logger, request_id, writer, *, planners=None) -> di
                 provider = configured_provider(
                     env, usage_sink=lambda usage: logger.event("provider_usage", **usage),
                     transport_sink=lambda data: logger.event("provider_transport", **data),
+                    wait_sink=lambda seconds: logger.event("provider_throttle_wait", wait_ms=round(seconds * 1000, 3)),
                 )
                 outcome = NavigationAgent(provider, planners=planners, event_sink=logger).run(
                     args.request, scene, obstacle_loader=DirectoryObstacles(session.directory),

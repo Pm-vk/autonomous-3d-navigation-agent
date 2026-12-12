@@ -216,7 +216,8 @@ class ChatCompletionsProvider:
     def __init__(self, config: ProviderConfig,
                  transport: Callable[[Request, float], bytes] | None = None,
                  usage_sink: Callable[[dict], None] | None = None,
-                 transport_sink: Callable[[dict], None] | None = None):
+                 transport_sink: Callable[[dict], None] | None = None,
+                 wait_sink: Callable[[float], None] | None = None):
         try:
             base = urlsplit(config.base_url)
         except ValueError:
@@ -262,6 +263,7 @@ class ChatCompletionsProvider:
         self._config = config
         self._usage_sink = usage_sink
         self._transport_sink = transport_sink
+        self._wait_sink = wait_sink
         rpm = config.requests_per_minute
         if rpm is not None and (type(rpm) is not int or not 1 <= rpm <= 1000):
             raise ProviderFailure("INVALID_PROVIDER_CONFIGURATION")
@@ -298,7 +300,7 @@ class ChatCompletionsProvider:
         try:
             request = Request(self._endpoint, json.dumps(body, allow_nan=False).encode(),
                               headers=headers, method="POST")
-            waited = self._pacer.acquire() if self._pacer is not None else 0.0
+            waited = self._pacer.acquire(self._wait_sink) if self._pacer is not None else 0.0
             started = monotonic()
             try:
                 raw = self._transport(request, config.timeout)
@@ -379,10 +381,12 @@ class ScriptedProvider:
 
 def build_provider(config: ProviderConfig | None = None, *, mock_script=None,
                    usage_sink: Callable[[dict], None] | None = None,
-                   transport_sink: Callable[[dict], None] | None = None) -> Provider:
+                   transport_sink: Callable[[dict], None] | None = None,
+                   wait_sink: Callable[[float], None] | None = None) -> Provider:
     config = ProviderConfig.from_env() if config is None else config
     if config.kind == "mock" and mock_script is not None:
         return ScriptedProvider(mock_script)
     if config.kind in {"openai", "gemini", "ollama"}:
-        return ChatCompletionsProvider(config, usage_sink=usage_sink, transport_sink=transport_sink)
+        return ChatCompletionsProvider(config, usage_sink=usage_sink, transport_sink=transport_sink,
+                                       wait_sink=wait_sink)
     raise ProviderFailure("UNSUPPORTED_PROVIDER_CONFIGURATION")

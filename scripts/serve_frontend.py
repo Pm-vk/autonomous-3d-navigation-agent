@@ -1,6 +1,10 @@
 """Local Navigator AI workspace. Live generation is opt-in."""
 import argparse
+import errno
+import re
+import signal
 import json
+from importlib.util import find_spec
 import os
 import subprocess
 import sys
@@ -8,7 +12,9 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, Thread
+from time import monotonic, sleep
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +24,73 @@ CASES = {
     "clearance": ("result_B_clearance.json", "mock_result_B_clearance.json", "b"),
     "c": ("result_C.json", "mock_result_C.json", "c"),
 }
-lock = Lock()
+TOKEN = re.compile(r"[a-f0-9]{32}")
+
+
+class Workspace:
+    def __init__(self, directory, environment, *, interval=0):
+        self.directory = Path(directory)
+        self.environment = environment
+        self.interval = interval
+        self.next_start = 0.0
+        self.lock = Lock()
+        self.jobs = {}
+        self.worker = None
+
+    def submit(self, browser, case, request):
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                return None
+            if len(self.jobs) >= 32 and browser not in self.jobs:
+                raise ValueError("Workspace session limit reached. Restart the local server.")
+            job = {"id": uuid4().hex, "state": "queued", "began": monotonic()}
+            self.jobs[browser] = job
+            self.worker = Thread(target=self.execute, args=(job, browser, case, request))
+            self.worker.start()
+            return job["id"]
+
+    def execute(self, job, browser, case, request):
+        try:
+            wait = max(0, self.next_start - monotonic())
+            if wait:
+                job.update(state="waiting", resume=monotonic() + wait)
+                sleep(wait)
+            folder = self.directory / browser / case
+            folder.mkdir(parents=True, exist_ok=True)
+            scene_path = ROOT / f"datasets/case_{case}.json"
+            output = folder / (job["id"] + ".json")
+            session = folder / "session.json"
+            log = folder / "logs/agent.jsonl"
+            job.update(state="running", log=log, offset=log.stat().st_size if log.exists() else 0)
+            subprocess.run([sys.executable, str(ROOT / "run.py"), "--scene", str(scene_path),
+                            "--request", request, "--out", str(output), "--session", str(session)],
+                           cwd=folder, env=self.environment, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=600, check=True)
+            job.update(state="finished", result=read(output),
+                       scene=read(session)["effective_scene"] if session.exists() else read(scene_path))
+        except subprocess.TimeoutExpired:
+            job.update(state="failed", error="Mission timed out after 10 minutes.")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            job.update(state="failed", error="The local CLI did not produce a readable result.")
+        finally:
+            self.next_start = monotonic() + self.interval
+
+    def status(self, browser, identifier):
+        job = self.jobs.get(browser, {}).copy()
+        if job.get("id") != identifier:
+            return None
+        result = {key: job[key] for key in ("state", "result", "scene", "error") if key in job}
+        result["elapsed_ms"] = (monotonic() - job["began"]) * 1000
+        if job["state"] == "waiting":
+            result["wait_ms"] = max(0, (job["resume"] - monotonic()) * 1000)
+        events = []
+        if "log" in job and job["log"].exists():
+            with job["log"].open("rb") as stream:
+                stream.seek(job["offset"])
+                lines = stream.read().splitlines(keepends=True)
+            events = [json.loads(line) for line in lines if line.endswith(b"\n")]
+        result["events"] = events
+        return result
 
 
 def read(path):
@@ -50,7 +122,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/api/config":
-            return self.data({"live": self.server.live})
+            return self.data(self.server.config)
+        if path.startswith("/api/live/") and self.server.workspace:
+            parts = path.split("/")
+            if len(parts) == 5 and all(TOKEN.fullmatch(value) for value in parts[3:]):
+                status = self.server.workspace.status(*parts[3:])
+                return self.data(status or {"error": "Mission not found."}, 200 if status else 404)
         if path.startswith("/api/replay/"):
             parts = path.split("/")
             if len(parts) == 5 and parts[3] in {"recorded", "mock"} and parts[4] in CASES:
@@ -74,41 +151,29 @@ class Handler(BaseHTTPRequestHandler):
         self.data({"error": "Resource unavailable."}, 404)
 
     def do_POST(self):
-        if self.path != "/api/live" or not self.server.live:
-            return self.data({"error": "Live mode is disabled."}, 403)
-        if self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
-            return self.data({"error": "Use the local workspace to launch missions."}, 403)
+        if self.path != "/api/live" or not self.server.workspace:
+            return self.data({"error": self.server.config["reason"]}, 403)
+        if self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}":
+            return self.data({"error": "Use the local workspace URL to launch missions."}, 403)
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
                 raise ValueError
             payload = json.loads(self.rfile.read(size))
             _, _, case = CASES[payload["case"]]
-            request = payload["request"]
-            if not isinstance(request, str) or not request.strip() or len(request) > 4000:
+            request, browser = payload["request"], payload["browser"]
+            if (not isinstance(request, str) or not request.strip() or len(request) > 4000
+                    or not isinstance(browser, str) or not TOKEN.fullmatch(browser)):
                 raise ValueError
         except (ValueError, TypeError, KeyError):
             return self.data({"error": "Select a scene and enter a valid mission."}, 400)
-        if not lock.acquire(blocking=False):
-            return self.data({"error": "A live mission is already running."}, 409)
         try:
-            scene_path = ROOT / f"datasets/case_{case}.json"
-            with TemporaryDirectory() as directory:
-                output = Path(directory) / "result.json"
-                session = Path(directory) / "session.json"
-                subprocess.run([sys.executable, str(ROOT / "run.py"), "--scene", str(scene_path),
-                                "--request", request, "--out", str(output), "--session", str(session)],
-                               cwd=directory, env=self.server.live_environment,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
-                               check=True)
-                result = read(output)
-                scene = read(session)["effective_scene"] if session.exists() else read(scene_path)
-                events = groups([Path(directory) / "logs/agent.jsonl"])[0]
-            self.data({"scene": scene, "result": result, "events": events})
-        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-            self.data({"error": "The local CLI did not produce a readable result."}, 502)
-        finally:
-            lock.release()
+            identifier = self.server.workspace.submit(browser, case, request)
+        except ValueError as exc:
+            return self.data({"error": str(exc)}, 409)
+        if identifier is None:
+            return self.data({"error": "A live mission is already running."}, 409)
+        self.data({"job": identifier}, 202)
 
 
 def main():
@@ -116,7 +181,10 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--enable-live", action="store_true")
     args = parser.parse_args()
-    live_environment = None
+    environment = None
+    config = {"live": False, "model": None,
+              "reason": "Restart with python scripts/serve_frontend.py --enable-live."}
+    interval = 0
     if args.enable_live:
         sys.path.insert(0, str(ROOT))
         from nav_agent.agent.provider import ProviderConfig, ProviderFailure
@@ -124,18 +192,55 @@ def main():
 
         try:
             settings = load_environment(ROOT / ".env")
-            if ProviderConfig.from_env(settings).kind not in {"openai", "gemini", "ollama"}:
-                raise ConfigurationError("Use a live provider.")
+            provider = ProviderConfig.from_env(settings)
+            if provider.kind not in {"openai", "gemini", "ollama"}:
+                raise ConfigurationError("Set LLM_PROVIDER to gemini, openai, or ollama.")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", provider.model):
+                raise ConfigurationError("Set LLM_MODEL to the provider's exact model ID.")
+            if provider.api_key and provider.api_key in provider.model:
+                raise ConfigurationError("Set LLM_MODEL to a model ID, separate from the credential.")
+            if find_spec("jsonschema") is None:
+                raise ConfigurationError("Install CLI dependencies with python -m pip install -r requirements.txt.")
             configured_provider(settings)
-        except (ConfigurationError, ProviderFailure):
-            parser.error("Live mode requires a valid live CLI provider configuration.")
-        live_environment = {**os.environ, **settings, "PYTHONDONTWRITEBYTECODE": "1"}
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.live = args.enable_live
-        server.live_environment = live_environment
-        print(f"Navigator AI · http://127.0.0.1:{args.port}", flush=True)
-        server.serve_forever()
+        except ConfigurationError as exc:
+            config["reason"] = f"{exc} Correct the project .env and restart."
+        except ProviderFailure as exc:
+            config["reason"] = f"{exc.advice} Correct the project .env and restart."
+        else:
+            config.update(live=True, model=provider.model, reason=None)
+            environment = {**os.environ, **settings, "PYTHONDONTWRITEBYTECODE": "1"}
+            interval = 60 / provider.requests_per_minute if provider.requests_per_minute else 0
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            alternative = 8766 if args.port != 8766 else 8767
+            print(f"Port {args.port} is already in use. Stop its server or run "
+                  f"python scripts/serve_frontend.py --port {alternative}"
+                  + (" --enable-live" if args.enable_live else ""), file=sys.stderr)
+            return 1
+        raise
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    with server, TemporaryDirectory(prefix="navigator-workspace-") as directory:
+        server.config = config
+        server.workspace = Workspace(directory, environment, interval=interval) if environment else None
+        print(f"Navigator AI · http://127.0.0.1:{server.server_port} · "
+              + (f"live enabled ({config['model']})" if config["live"] else config["reason"]), flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+            if server.workspace and server.workspace.worker:
+                server.workspace.worker.join()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -12,6 +12,9 @@ let data, selected=0, point=-1, yaw=views.iso[0], tilt=views.iso[1], zoom=1, hit
 const coordinate = p => p.map(n => Number(n.toFixed(4))).join(', ');
 const fmt = n => Number(n).toFixed(3);
 const milliseconds = n => n === undefined ? '—' : n >= 1000 ? (n/1000).toFixed(2)+' s' : n.toFixed(1)+' ms';
+let configuration={live:false,reason:'Checking local server…'}, active=false, animation=0, traveler=null;
+const browser=sessionStorage.navigatorSession??=crypto.randomUUID().replaceAll('-','');
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const current = () => data?.result.routes[selected];
 function draw(){
   const {width:w,height:h}=canvas.getBoundingClientRect(), dpr=Math.min(devicePixelRatio,2);
@@ -23,7 +26,12 @@ function draw(){
   if (!data) return;
   const {scene:s,result:r}=data, lo=s.bounds.min, hi=s.bounds.max;
   const center=lo.map((n,i)=>(n+hi[i])/2);
-  const size=Math.max(...hi.map((n,i)=>n-lo[i]),1), scale=Math.min(w,h)*.54/size*zoom;
+  const size=Math.max(...hi.map((n,i)=>n-lo[i]),1);
+  let scale=1;
+  const corners=Array.from({length:8},(_,i)=>lo.map((n,j)=>i&(1<<j)?hi[j]:n));
+  const unit=corners.map(project);
+  const extent=i=>Math.max(...unit.map(p=>p[i]))-Math.min(...unit.map(p=>p[i]));
+  scale=Math.min((w-52)/Math.max(extent(0),1),(h-74)/Math.max(extent(1),1))*zoom;
   function project(p){
     const [x,y,z]=p.map((n,i)=>n-center[i]);
     const a=x*Math.cos(yaw)-y*Math.sin(yaw), b=x*Math.sin(yaw)+y*Math.cos(yaw);
@@ -66,13 +74,23 @@ function draw(){
     for(const ids of [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]]){
       const p=ids.map(i=>v[i]);faces.push([p,p.reduce((a,b)=>a+project(b)[2],0)]);
     }
+    const clearance=r.constraints_applied?.clearance??s.clearance;
+    if($('clearance').checked&&clearance>0){
+      const z=(o.min[2]+o.max[2])/2, ring=[];
+      const corners=[[o.max[0],o.max[1]],[o.min[0],o.max[1]],[o.min[0],o.min[1]],[o.max[0],o.min[1]]];
+      corners.forEach(([x,y],k)=>{for(let j=0;j<=6;j++){
+        const a=(k+j/6)*Math.PI/2;ring.push([x+clearance*Math.cos(a),y+clearance*Math.sin(a),z]);
+      }});
+      ctx.setLineDash([3,4]);poly([...ring,ring[0]],'#f1bd7a',1.3);ctx.setLineDash([]);
+    }
     const [x,y]=project([ (o.min[0]+o.max[0])/2,(o.min[1]+o.max[1])/2,o.max[2]]);
     label(o.id,x+4,y-8,'#f1bd7a');
   }
-  faces.sort((a,b)=>a[1]-b[1]).forEach(([p])=>poly(p,'#b18b68',1,'#68544130'));
+  faces.sort((a,b)=>a[1]-b[1]).forEach(([p])=>poly(p,'#e8b180',1.4,'#9f725436'));
   const routes=r.routes.map((route,i)=>[route,i]).sort((a,b)=>(a[1]===selected)-(b[1]===selected));
   ctx.lineJoin='round';ctx.lineCap='round';
   for(const [route,i] of routes){
+    if($('isolate').checked&&i!==selected)continue;
     ctx.globalAlpha=i===selected?1:.54;
     poly(route.waypoints,colors[i],i===selected?3.3:1.8);
     ctx.globalAlpha=1;
@@ -85,6 +103,7 @@ function draw(){
   for(const [stem,p,c] of [['START',r.constraints_applied?.start??s.start,'#8ee0bc'],['GOAL',r.constraints_applied?.goal??s.goal,'#f1bd7a']]){
     const [x,y]=project(p);ctx.beginPath();ctx.arc(x,y,8,0,2*Math.PI);ctx.strokeStyle=c;ctx.lineWidth=2;ctx.stroke();label(stem,x+11,y-8,c);
   }
+  if(traveler){const [x,y]=project(traveler);ctx.beginPath();ctx.arc(x,y,6,0,2*Math.PI);ctx.fillStyle='#fff';ctx.fill();ctx.strokeStyle=colors[selected];ctx.stroke();}
   const ox=w-33, oy=h-38;
   [0,1,2].forEach(i=>{const p=[...center];p[i]+=1;const a=project(center),b=project(p);
     const x=ox+19*(b[0]-a[0])/scale,y=oy+19*(b[1]-a[1])/scale;
@@ -97,6 +116,7 @@ function pair(parent,key,val){
 function renderRoutes(){
   for(const id of ['route-list','legend','detail']) $(id).replaceChildren();
   const r=data.result;
+  $('traverse').disabled=!current();
   $('route-count').textContent=r.routes.length+' VALID';
   r.routes.forEach((route,i)=>{
     for(const target of ['route-list','legend']){
@@ -104,7 +124,7 @@ function renderRoutes(){
       b.style.setProperty('--route',colors[i]);b.setAttribute('aria-pressed',i===selected);
       b.append(el('i'),document.createTextNode(route.id+(route.id===r.recommended_route_id?' · Recommended':'')));
       if(target==='route-list') b.append(el('small',fmt(route.length_m)+' m / '+fmt(route.min_clearance_m)+' m clear'));
-      b.onclick=()=>{selected=i;point=-1;renderRoutes();draw();$(target).querySelectorAll('button')[i]?.focus();};
+      b.onclick=()=>{selected=i;point=-1;stopTraversal();renderRoutes();draw();$(target).querySelectorAll('button')[i]?.focus();};
       $(target).append(b);
     }
   });
@@ -128,9 +148,13 @@ function render(){
   s.obstacles.forEach(o=>{const d=el('details');d.append(el('summary',o.id),el('code',coordinate(o.min)+' → '+coordinate(o.max)));$('obstacles').append(d);});
   if(!s.obstacles.length)$('obstacles').append(el('small','No obstacles'));
   renderRoutes();
-  const visible=events.filter(e=>['tool_requested','tool_responded','planning_budget_changed','constraints_updated','provider_failure','infeasibility_checked','finalized','candidate_rejected'].includes(e.event));
+  renderEvents(events);
+  draw();
+}
+function renderEvents(events){
+  const visible=events.filter(e=>['tool_requested','tool_responded','planning_budget_changed','constraints_updated','provider_failure','infeasibility_checked','finalized','candidate_rejected','provider_throttle_wait','retry'].includes(e.event));
   $('event-count').textContent=visible.length+' EVENTS'; $('timeline').replaceChildren();
-  for(const e of visible){const div=el('div',undefined,'event');div.append(el('time',milliseconds(e.elapsed_ms)),el('span',[e.event.replaceAll('_',' '),e.tool??e.strategy??e.proof_code??e.status??e.code,e.outcome].filter(Boolean).join(' · ')));$('timeline').append(div);}
+  for(const e of visible){const div=el('div',undefined,'event');div.append(el('time',milliseconds(e.elapsed_ms)),el('span',[e.event.replaceAll('_',' '),e.tool??e.strategy??e.proof_code??e.status??e.code,e.outcome,e.wait_ms!==undefined?milliseconds(e.wait_ms):null].filter(Boolean).join(' · ')));$('timeline').append(div);}
   if(!visible.length)$('timeline').append(el('small','No execution events recorded'));
   $('metrics').replaceChildren();
   const sum=(list,key)=>list.length?list.reduce((n,x)=>n+(x[key]??0),0):undefined;
@@ -139,28 +163,95 @@ function render(){
   const usage=events.filter(e=>e.event==='provider_usage');
   const model=usage.find(e=>e.model)?.model;
   const recordedModel=$('mode').value==='recorded'?(['a','b'].includes($('scene').value)?'gemini-3.8-flash':'gemini-3.5-flash-lite'):null;
-  $('provider').textContent=model??recordedModel??($('mode').value==='mock'?'MOCK PROVIDER':'LOCAL PROVIDER');
-  for(const [k,v] of [['Planning attempts',r.attempts+' / '+r.max_attempts],['Provider latency',milliseconds(provider)],['Throttle wait',milliseconds(sum(transport,'throttle_wait_ms'))],['Prompt tokens',sum(usage,'prompt_tokens')??'—'],['Output tokens',sum(usage,'completion_tokens')??'—']])pair($('metrics'),k,String(v));
+  $('provider').textContent=model??recordedModel??($('mode').value==='mock'?'MOCK PROVIDER':configuration.model??'LOCAL PROVIDER');
+  for(const [k,v] of [['Planning attempts',data?data.result.attempts+' / '+data.result.max_attempts:events.filter(e=>e.event==='planning_budget_changed').length+' / 12'],['Provider latency',milliseconds(provider)],['Throttle wait',milliseconds(sum(transport,'throttle_wait_ms'))],['Prompt tokens',sum(usage,'prompt_tokens')??'—'],['Output tokens',sum(usage,'completion_tokens')??'—']])pair($('metrics'),k,String(v));
   draw();
 }
+function modeHelp(mode){
+  $('mode-info').textContent={
+    recorded:'Recorded live · Previously captured Gemini executions.',
+    mock:'Offline mock · Deterministic replay. No API requests.',
+    live:'Live execution · New requests using '+(configuration.model??'the configured provider')+'.',
+  }[mode]+(configuration.live?'':' '+configuration.reason);
+}
+async function fetchJson(url, options){
+  const response=await fetch(url,options);
+  const payload=await response.json();
+  if(!response.ok)throw Error(payload.error);
+  return payload;
+}
+async function runLive(key){
+  const {job}=await fetchJson('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({case:key,request:$('mission').value,browser})});
+  for(;;){
+    const update=await fetchJson('/api/live/'+browser+'/'+job);
+    $('elapsed').textContent=milliseconds(update.elapsed_ms);
+    renderEvents(update.events);
+    if(update.state==='finished')return update;
+    if(update.state==='failed')throw Error(update.error);
+    const last=update.events.at(-1);
+    const lastTool=[...update.events].reverse().find(e=>e.event==='tool_requested');
+    $('status').textContent=update.state==='waiting'?'RATE LIMIT · '+milliseconds(update.wait_ms)
+      :last?.event==='provider_throttle_wait'?'RATE LIMIT WAIT'
+      :last?.event==='retry'?'WAITING TO RETRY'
+      :last?.event==='provider_requested'?'WAITING FOR MODEL'
+      :lastTool?'TOOL · '+lastTool.tool.replaceAll('_',' '):'MISSION RUNNING';
+    await pause(550);
+  }
+}
 async function load(execute=false){
+  if(active)return;
+  stopTraversal();
   const revision=++serial, mode=$('mode').value, key=$('scene').value, live=mode==='live';
-  $('mission').readOnly=!live;$('command-help').textContent=live?'Sent to the configured provider':mode==='mock'?'Offline scripted replay':'Previously captured live request';
+  modeHelp(mode);
+  $('elapsed').textContent='';
+  $('mission').readOnly=!live;
+  $('command-help').textContent=live?'Session continues for this scene in this browser tab':mode==='mock'?'Offline scripted replay':'Previously captured live request';
   $('execute').textContent=live?'Execute mission ↗':'Replay mission ↗';
-  if(live&&!execute){data=null;draw();for(const id of ['bounds','constraints','obstacles','route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();$('route-count').textContent='';$('event-count').textContent='';$('status').textContent='READY FOR COMMAND';$('status').classList.remove('bad');$('mission').value='';$('mission').placeholder='Enter a navigation request';$('provider').textContent='LOCAL PROVIDER · READY';return;}
+  if(live&&!execute){
+    data=null;draw();
+    for(const id of ['bounds','constraints','obstacles','route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();
+    $('route-count').textContent='';$('event-count').textContent='';$('status').textContent='READY FOR COMMAND';
+    $('status').classList.remove('bad');$('mission').value='';$('mission').placeholder='Enter a navigation request';
+    $('provider').textContent=configuration.model??'LOCAL PROVIDER';$('traverse').disabled=true;return;
+  }
   $('status').textContent=live?'MISSION RUNNING':'LOADING MISSION';$('status').classList.remove('bad');$('execute').disabled=true;
   $('mode').disabled=live;$('scene').disabled=live;
-  if(live){data=null;draw();for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();}
+  if(live){active=true;$('mission').readOnly=true;data=null;draw();for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();}
   try{
-    const response=await fetch(live?'/api/live':'/api/replay/'+mode+'/'+key,live?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({case:key,request:$('mission').value})}:undefined);
-    const payload=await response.json();
-    if(!response.ok)throw Error(payload.error);
+    const payload=live?await runLive(key):await fetchJson('/api/replay/'+mode+'/'+key);
     if(revision!==serial)return;
     data=payload;selected=Math.max(0,data.result.routes.findIndex(r=>r.id===data.result.recommended_route_id));point=-1;
     $('mission').value=data.result.request;render();
+    if(live&&data.result.status==='error'){
+      $('status').textContent=data.result.error.message;
+    }
   }catch(error){if(revision===serial){$('status').textContent=error.message;$('status').classList.add('bad');}}
-  finally{if(revision===serial){$('execute').disabled=false;$('mode').disabled=false;$('scene').disabled=false;}}
+  finally{if(revision===serial){active=false;$('execute').disabled=false;$('mode').disabled=false;$('scene').disabled=false;$('mission').readOnly=!live;}}
 }
+function stopTraversal(){
+  cancelAnimationFrame(animation);animation=0;traveler=null;$('traverse').textContent='Play route';
+}
+$('clearance').onchange=draw;$('isolate').onchange=draw;
+$('traverse').onclick=()=>{
+  if(animation){stopTraversal();draw();return;}
+  const path=current()?.waypoints;
+  if(!path)return;
+  const lengths=path.slice(1).map((p,i)=>Math.hypot(...p.map((n,j)=>n-path[i][j])));
+  const total=lengths.reduce((a,b)=>a+b,0);
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){traveler=path.at(-1);draw();return;}
+  const start=performance.now();$('traverse').textContent='Stop route';
+  function step(now){
+    const progress=Math.min(1,(now-start)/4500);
+    let distance=progress*total,i=0;
+    while(i<lengths.length-1&&distance>lengths[i])distance-=lengths[i++];
+    const fraction=lengths[i]?distance/lengths[i]:0;
+    traveler=path[i].map((a,j)=>a+(path[i+1][j]-a)*fraction);
+    draw();
+    if(progress<1)animation=requestAnimationFrame(step);else{animation=0;$('traverse').textContent='Play route';}
+  }
+  animation=requestAnimationFrame(step);
+};
 function view(name){
   cancelAnimationFrame(tween);
   const [a,b]=views[name], y=yaw,t=tilt,start=performance.now();
@@ -191,5 +282,5 @@ $('viewport').onkeydown=e=>{
 };
 new ResizeObserver(draw).observe(canvas);
 $('scene').onchange=()=>load();$('mode').onchange=()=>load();$('command').onsubmit=e=>{e.preventDefault();load(true);};
-fetch('/api/config').then(r=>r.json()).then(c=>{$('mode').options[2].disabled=!c.live;}).catch(()=>{});
+fetchJson('/api/config').then(c=>{configuration=c;$('mode').options[2].disabled=!c.live;modeHelp($('mode').value);}).catch(()=>{configuration.reason='Cannot reach the local server configuration. Reload from the server URL.';modeHelp($('mode').value);});
 load();
