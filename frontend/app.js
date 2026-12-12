@@ -8,7 +8,7 @@ const el = (tag, text, cls) => {
 const colors = ['#78dfef', '#8ee0bc', '#f1bd7a'];
 const views = {iso:[-.65,.59], top:[0,Math.PI/2], side:[0,0]};
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
-let data, selected=0, point=-1, yaw=views.iso[0], tilt=views.iso[1], zoom=1, hits=[], drag, tween, serial=0;
+let data, sceneView, selected=0, point=-1, yaw=views.iso[0], tilt=views.iso[1], zoom=1, hits=[], drag, tween, serial=0;
 const coordinate = p => p.map(n => Number(n.toFixed(4))).join(', ');
 const fmt = n => Number(n).toFixed(3);
 const milliseconds = n => n === undefined ? '—' : n >= 1000 ? (n/1000).toFixed(2)+' s' : n.toFixed(1)+' ms';
@@ -23,15 +23,20 @@ function draw(){
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
   hits=[];
-  if (!data) return;
-  const {scene:s,result:r}=data, lo=s.bounds.min, hi=s.bounds.max;
-  const center=lo.map((n,i)=>(n+hi[i])/2);
+  const s=sceneView;
+  if (!s) return;
+  const r=data?.result, lo=s.bounds.min, hi=s.bounds.max;
+  const cap=r?.constraints_applied?.max_altitude??s.max_altitude;
+  const visibleTop=Math.max(lo[2]+1, Math.min(hi[2], cap), s.start[2], s.goal[2],
+    ...s.obstacles.map(o=>o.max[2]), ...(r?.routes??[]).flatMap(route=>route.waypoints.map(p=>p[2])));
+  const fitHi=[hi[0],hi[1],visibleTop];
+  const center=lo.map((n,i)=>(n+fitHi[i])/2);
   const size=Math.max(...hi.map((n,i)=>n-lo[i]),1);
   let scale=1;
-  const corners=Array.from({length:8},(_,i)=>lo.map((n,j)=>i&(1<<j)?hi[j]:n));
+  const corners=Array.from({length:8},(_,i)=>lo.map((n,j)=>i&(1<<j)?fitHi[j]:n));
   const unit=corners.map(project);
   const extent=i=>Math.max(...unit.map(p=>p[i]))-Math.min(...unit.map(p=>p[i]));
-  scale=Math.min((w-52)/Math.max(extent(0),1),(h-74)/Math.max(extent(1),1))*zoom;
+  scale=Math.min((w-34)/Math.max(extent(0),1),(h-42)/Math.max(extent(1),1))*zoom;
   function project(p){
     const [x,y,z]=p.map((n,i)=>n-center[i]);
     const a=x*Math.cos(yaw)-y*Math.sin(yaw), b=x*Math.sin(yaw)+y*Math.cos(yaw);
@@ -59,11 +64,10 @@ function draw(){
     }
   }
   for(let i=0;i<3;i++){
-    const p=[...lo];p[i]=hi[i];poly([lo,p],['#edab91','#8ee0bc','#78dfef'][i],1.7);
+    const p=[...lo];p[i]=fitHi[i];poly([lo,p],['#edab91','#8ee0bc','#78dfef'][i],1.7);
     const [x,y]=project(p);label('XYZ'[i],x+6,y-6);
   }
   const floor=z=>[[lo[0],lo[1],z],[hi[0],lo[1],z],[hi[0],hi[1],z],[lo[0],hi[1],z]];
-  const cap=r.constraints_applied?.max_altitude??s.max_altitude;
   if(cap>=lo[2]&&cap<=hi[2]){
     ctx.setLineDash([5,5]);poly(floor(cap),'#9a795a',1,'#eab37d08');ctx.setLineDash([]);
     const [x,y]=project(floor(cap)[0]);label('CAP '+cap+' m',x+4,y-5,'#f1bd7a');
@@ -74,7 +78,7 @@ function draw(){
     for(const ids of [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]]){
       const p=ids.map(i=>v[i]);faces.push([p,p.reduce((a,b)=>a+project(b)[2],0)]);
     }
-    const clearance=r.constraints_applied?.clearance??s.clearance;
+    const clearance=r?.constraints_applied?.clearance??s.clearance;
     if($('clearance').checked&&clearance>0){
       const z=(o.min[2]+o.max[2])/2, ring=[];
       const corners=[[o.max[0],o.max[1]],[o.min[0],o.max[1]],[o.min[0],o.min[1]],[o.max[0],o.min[1]]];
@@ -87,7 +91,7 @@ function draw(){
     label(o.id,x+4,y-8,'#f1bd7a');
   }
   faces.sort((a,b)=>a[1]-b[1]).forEach(([p])=>poly(p,'#e8b180',1.4,'#9f725436'));
-  const routes=r.routes.map((route,i)=>[route,i]).sort((a,b)=>(a[1]===selected)-(b[1]===selected));
+  const routes=(r?.routes??[]).map((route,i)=>[route,i]).sort((a,b)=>(a[1]===selected)-(b[1]===selected));
   ctx.lineJoin='round';ctx.lineCap='round';
   for(const [route,i] of routes){
     if($('isolate').checked&&i!==selected)continue;
@@ -100,7 +104,7 @@ function draw(){
     ctx.beginPath();ctx.arc(x,y,i===point?6:3.5,0,2*Math.PI);
     ctx.fillStyle=i===point?'#fff':colors[selected];ctx.fill();
   }
-  for(const [stem,p,c] of [['START',r.constraints_applied?.start??s.start,'#8ee0bc'],['GOAL',r.constraints_applied?.goal??s.goal,'#f1bd7a']]){
+  for(const [stem,p,c] of [['START',r?.constraints_applied?.start??s.start,'#8ee0bc'],['GOAL',r?.constraints_applied?.goal??s.goal,'#f1bd7a']]){
     const [x,y]=project(p);ctx.beginPath();ctx.arc(x,y,8,0,2*Math.PI);ctx.strokeStyle=c;ctx.lineWidth=2;ctx.stroke();label(stem,x+11,y-8,c);
   }
   if(traveler){const [x,y]=project(traveler);ctx.beginPath();ctx.arc(x,y,6,0,2*Math.PI);ctx.fillStyle='#fff';ctx.fill();ctx.strokeStyle=colors[selected];ctx.stroke();}
@@ -141,15 +145,19 @@ function render(){
   const {scene:s,result:r,events}=data;
   $('status').textContent=r.status==='ok'?'ROUTES VALIDATED':r.status.toUpperCase().replace('_',' ');
   $('status').classList.toggle('bad',r.status!=='ok');
-  $('bounds').replaceChildren();$('constraints').replaceChildren();$('obstacles').replaceChildren();
-  pair($('bounds'),'Bounds min',coordinate(s.bounds.min));pair($('bounds'),'Bounds max',coordinate(s.bounds.max));
-  const c=r.constraints_applied??s;
-  for(const [key,value] of [['Start',coordinate(c.start)],['Goal',coordinate(c.goal)],['Altitude cap',c.max_altitude+' m'],['Clearance',c.clearance+' m'],['Travel limit',c.max_distance+' m'],['Preference',r.preference??s.preference]]) pair($('constraints'),key,value);
-  s.obstacles.forEach(o=>{const d=el('details');d.append(el('summary',o.id),el('code',coordinate(o.min)+' → '+coordinate(o.max)));$('obstacles').append(d);});
-  if(!s.obstacles.length)$('obstacles').append(el('small','No obstacles'));
+  sceneView=s;
+  renderScene(s,r);
   renderRoutes();
   renderEvents(events);
   draw();
+}
+function renderScene(s,r){
+  $('bounds').replaceChildren();$('constraints').replaceChildren();$('obstacles').replaceChildren();
+  pair($('bounds'),'Bounds min',coordinate(s.bounds.min));pair($('bounds'),'Bounds max',coordinate(s.bounds.max));
+  const c=r?.constraints_applied??s;
+  for(const [key,value] of [['Start',coordinate(c.start)],['Goal',coordinate(c.goal)],['Altitude cap',c.max_altitude+' m'],['Clearance',c.clearance+' m'],['Travel limit',c.max_distance+' m'],['Preference',r?.preference??s.preference]]) pair($('constraints'),key,value);
+  s.obstacles.forEach(o=>{const d=el('details');d.append(el('summary',o.id),el('code',coordinate(o.min)+' → '+coordinate(o.max)));$('obstacles').append(d);});
+  if(!s.obstacles.length)$('obstacles').append(el('small','No obstacles'));
 }
 function renderEvents(events){
   const visible=events.filter(e=>['tool_requested','tool_responded','planning_budget_changed','constraints_updated','provider_failure','infeasibility_checked','finalized','candidate_rejected','provider_throttle_wait','retry'].includes(e.event));
@@ -209,15 +217,21 @@ async function load(execute=false){
   $('command-help').textContent=live?'Session continues for this scene in this browser tab':mode==='mock'?'Offline scripted replay':'Previously captured live request';
   $('execute').textContent=live?'Execute mission ↗':'Replay mission ↗';
   if(live&&!execute){
-    data=null;draw();
+    data=null;sceneView=null;draw();
     for(const id of ['bounds','constraints','obstacles','route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();
     $('route-count').textContent='';$('event-count').textContent='';$('status').textContent='READY FOR COMMAND';
     $('status').classList.remove('bad');$('mission').value='';$('mission').placeholder='Enter a navigation request';
-    $('provider').textContent=configuration.model??'LOCAL PROVIDER';$('traverse').disabled=true;return;
+    $('provider').textContent=configuration.model??'LOCAL PROVIDER';$('traverse').disabled=true;
+    $('execute').disabled=true;
+    try{
+      const {scene}=await fetchJson('/api/scene/'+browser+'/'+key);
+      if(revision===serial){sceneView=scene;renderScene(scene);draw();$('execute').disabled=false;}
+    }catch(error){if(revision===serial){$('status').textContent=error.message;$('status').classList.add('bad');}}
+    return;
   }
   $('status').textContent=live?'MISSION RUNNING':'LOADING MISSION';$('status').classList.remove('bad');$('execute').disabled=true;
   $('mode').disabled=live;$('scene').disabled=live;
-  if(live){active=true;$('mission').readOnly=true;data=null;draw();for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();}
+  if(live){active=true;$('mission').readOnly=true;data=null;$('traverse').disabled=true;$('route-count').textContent='';draw();for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();}
   try{
     const payload=live?await runLive(key):await fetchJson('/api/replay/'+mode+'/'+key);
     if(revision!==serial)return;

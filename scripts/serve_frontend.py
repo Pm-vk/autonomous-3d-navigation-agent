@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from collections import defaultdict
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +50,10 @@ class Workspace:
             self.worker.start()
             return job["id"]
 
+    def scene(self, browser, case):
+        session = self.directory / browser / case / "session.json"
+        return read(session)["effective_scene"] if session.exists() else read(ROOT / f"datasets/case_{case}.json")
+
     def execute(self, job, browser, case, request):
         try:
             wait = max(0, self.next_start - monotonic())
@@ -67,7 +72,7 @@ class Workspace:
                            cwd=folder, env=self.environment, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=600, check=True)
             job.update(state="finished", result=read(output),
-                       scene=read(session)["effective_scene"] if session.exists() else read(scene_path))
+                       scene=self.scene(browser, case))
         except subprocess.TimeoutExpired:
             job.update(state="failed", error="Mission timed out after 10 minutes.")
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -123,6 +128,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/config":
             return self.data(self.server.config)
+        if path.startswith("/api/scene/") and self.server.workspace:
+            parts = path.split("/")
+            if len(parts) == 5 and TOKEN.fullmatch(parts[3]) and parts[4] in CASES:
+                return self.data({"scene": self.server.workspace.scene(parts[3], CASES[parts[4]][2])})
         if path.startswith("/api/live/") and self.server.workspace:
             parts = path.split("/")
             if len(parts) == 5 and all(TOKEN.fullmatch(value) for value in parts[3:]):
@@ -180,6 +189,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--enable-live", action="store_true")
+    parser.add_argument("--workspace-dir", type=Path, help="Reuse a private local dashboard session directory.")
     args = parser.parse_args()
     environment = None
     config = {"live": False, "model": None,
@@ -226,7 +236,9 @@ def main():
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
-    with server, TemporaryDirectory(prefix="navigator-workspace-") as directory:
+    directory_context = (nullcontext(args.workspace_dir.resolve()) if args.workspace_dir
+                         else TemporaryDirectory(prefix="navigator-workspace-"))
+    with server, directory_context as directory:
         server.config = config
         server.workspace = Workspace(directory, environment, interval=interval) if environment else None
         print(f"Navigator AI · http://127.0.0.1:{server.server_port} · "

@@ -28,6 +28,15 @@ _PROVIDER_CODES = {
 }
 
 
+# Recognize a narrow affirmative form so the controller can detect when the
+# model confuses the clearance planner with the requested ranking preference.
+_CLEARANCE_REQUEST = re.compile(
+    r"^\s*(?:now\s+)?(?:please\s+)?(?:find|recommend|prioriti[sz]e|rank)\b"
+    r"[^.!?]*?\b(?:greatest|maximum|highest)\s+clearance\b", re.IGNORECASE,
+)
+_NEGATED = re.compile(r"\b(?:not|never|avoid|instead of|rather than)\b", re.IGNORECASE)
+
+
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
     max_turns: int = 24
@@ -69,10 +78,15 @@ class NavigationAgent:
         state = AgentState(scene) if request_id is None else AgentState(scene, request_id=request_id)
         events = Events(state.request_id, self._sink)
         started = monotonic()
-        tools = NavigationTools(state, self._planners, self._planning, obstacle_loader, events)
+        match = _CLEARANCE_REQUEST.match(request) if isinstance(request, str) else None
+        required_preference = "clearance" if match and not _NEGATED.search(match[0]) else None
+        tools = NavigationTools(state, self._planners, self._planning, obstacle_loader, events,
+                                required_preference=required_preference)
         history: list[tuple[Message, ...]] = []
 
         def finish(error=None):
+            if error is None and required_preference and state.scene.preference != required_preference:
+                error = ("LLM_FAILURE", "The agent did not apply the requested clearance ranking preference.")
             state.lifecycle = "finished"
             result = assemble(state, request if isinstance(request, str) else "", error=error)
             elapsed = round((monotonic() - started) * 1000, 3)
@@ -95,6 +109,7 @@ class NavigationAgent:
                 "turn": state.turns, "max_turns": self._config.max_turns,
                 "attempts": state.attempts, "remaining_attempts": MAX_ATTEMPTS - state.attempts,
                 "effective_constraints": tools.inspect_constraints(),
+                "required_ranking_preference": required_preference,
                 "empty_tool_turn": bool(history and not history[-1]),
             }
             messages = (

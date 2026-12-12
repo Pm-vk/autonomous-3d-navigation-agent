@@ -111,12 +111,14 @@ class _Tool:
 
 class NavigationTools:
     def __init__(self, state: AgentState, planners: Mapping[str, Planner],
-                 config: PlanningConfig, loader: ObstacleLoader | None, events: Events):
+                 config: PlanningConfig, loader: ObstacleLoader | None, events: Events,
+                 *, required_preference: str | None = None):
         self.state = state
         self.planners = planners
         self.config = config
         self.loader = loader
         self.events = events
+        self.required_preference = required_preference
         self._tools = {}
         self._register("inspect_scene", "Inspect bounds and a bounded sample of obstacle boxes.",
                        _object(), self.inspect_scene)
@@ -238,6 +240,10 @@ class NavigationTools:
 
     def finalize(self) -> dict:
         state = self.state
+        if self.required_preference and state.scene.preference != self.required_preference:
+            return {"ready": False, "reason": "Apply the requested ranking preference with update_constraints.",
+                    "required_preference": self.required_preference,
+                    "effective_preference": state.scene.preference}
         selected = state.selected_routes()
         if state.proof is not None or len(selected) == 3 or state.attempts == MAX_ATTEMPTS:
             return {"ready": True}

@@ -8,6 +8,11 @@ update_constraints to apply a related set of changes together. Use
 obstacle_case or load_obstacles with a case identifier such as B, never a
 filename. Obstacle replacement retains endpoints, bounds, and other limits.
 Interpret requests for shortest or greatest clearance as ranking preferences.
+If the effective preference differs from the request, call update_constraints
+with the new preference before planning or finalizing. Choosing the clearance
+generator affects which candidates are explored. It does not change ranking.
+For example, a greatest-clearance request with preference shortest needs
+update_constraints with preference clearance while retaining all other fields.
 
 Select generate_routes strategies based on the effective constraints and
 previous results. Direct tests a straight line. Visibility searches around
