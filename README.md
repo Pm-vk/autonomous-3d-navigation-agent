@@ -121,3 +121,13 @@ dataset until the server stops. Keep the same base dataset selected for
 follow-up requests. Recorded and mock replays leave those sessions alone.
 The amber clearance overlay shows a horizontal slice at each obstacle's
 mid-height. Deterministic 3D validation continues to govern route validity.
+
+## Release roadmap
+
+[Phase 7](docs/IMPLEMENTATION_PLAN.md#phase-7--compliance-and-release-audit)
+covers assignment compliance, security review, offline tests, documentation
+and clean installation. [Phase 8](docs/IMPLEMENTATION_PLAN.md#phase-8--dockerization-and-render-deployment-preparation)
+prepares one locally tested Docker image for Render, with recorded mode
+by default and protected live execution as an opt-in.
+[Phase 9](docs/IMPLEMENTATION_PLAN.md#phase-9--final-packaging-and-submission)
+covers deployed URL verification, final ZIP preparation and submission.
