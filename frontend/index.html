@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Navigator AI · Mission Control</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header class="mast"><div class="brand"><span class="mark" aria-hidden="true"><i></i></span> NAVIGATOR <em>AI</em></div><div class="mast-label">MISSION CONTROL</div><span id="provider" class="signal"></span><label class="mode">MODE <select id="mode"><option value="recorded">Recorded live</option><option value="mock">Offline mock</option><option value="live" disabled>Live execution</option></select></label></header>
+<main>
+<section class="intro"><div><div class="eyebrow">AUTONOMOUS 3D NAVIGATION</div><h1>Mission workspace</h1></div><span id="status" class="status" role="status">Loading mission</span></section>
+<div class="work">
+<aside class="scene"><div class="panelhead">Scene configuration<span>SCENE</span></div><div class="scene-inner"><label for="scene">Environment</label><select id="scene"><option value="a">Case A / Single obstacle</option><option value="b">Case B / Altitude restriction</option><option value="clearance">Case B / Greatest clearance</option><option value="c">Case C / Separating wall</option></select><div id="bounds"></div><div id="constraints"></div><h3>Obstacles</h3><div id="obstacles"></div></div></aside>
+<section class="central"><div class="panelhead">Navigation viewport<span>WORLD / METRES</span></div><div id="viewport" tabindex="0" aria-label="Interactive 3D navigation map. Arrow keys orbit. F toggles fullscreen."><canvas id="canvas"></canvas><div class="camera"><button data-view="iso" title="Isometric view">ISO</button><button data-view="top" title="Top view">TOP</button><button data-view="side" title="Side view">SIDE</button><button id="full" aria-label="Toggle fullscreen">⛶</button></div><output id="tip" hidden></output><div class="mapnote">DRAG TO ORBIT <b>·</b> SCROLL TO ZOOM <b>·</b> F FULLSCREEN</div></div><div id="legend" class="legend"></div></section>
+<aside class="routes"><div class="panelhead">Route inspection<span id="route-count"></span></div><div id="route-list"></div><div id="detail"></div></aside>
+</div>
+<form id="command"><div><label for="mission">Mission command</label><small id="command-help">Recorded request</small></div><textarea id="mission" rows="1"></textarea><button id="execute">Replay mission <span>↗</span></button></form>
+<div class="monitor"><details open><summary>Agent execution timeline <span id="event-count"></span></summary><div id="timeline"></div></details><section><div class="panelhead">Performance monitor<span>MEASURED</span></div><div id="metrics"></div></section></div>
+</main><footer>NAVIGATOR AI <span>Deterministic route validation · Local workspace</span></footer>
+</body></html>

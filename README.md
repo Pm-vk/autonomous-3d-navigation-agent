@@ -89,3 +89,27 @@ independent Case C used Gemini 3.5 Flash-Lite. The
 [Phase 5 report](docs/PHASE_5.md) records independent verification,
 provider usage, throttling, and both genuine live traces. Earlier provider
 errors remain in `results/live/attempts/`.
+
+## Navigator AI workspace
+
+Run the local frontend from the repository root.
+
+```sh
+python scripts/serve_frontend.py
+```
+
+Open `http://127.0.0.1:8765`. Recorded mode reads the four completed live
+results and their captured execution traces. Mock mode replays the separate
+offline integration artifacts. Both modes run without an API key.
+The viewport supports drag-to-orbit, wheel zoom, selectable route legends,
+and waypoint inspection. Focus the viewport and use arrows to orbit,
+`1`–`3` for camera presets, or `F` for fullscreen.
+
+To submit a natural-language request to your configured provider, start
+the server with `--enable-live`. Each submitted mission invokes the
+production CLI with isolated local output, session, and logs. New live
+missions start from the selected dataset, while the recorded B workflows
+show the original shared-session results. When using a project-wide rate
+cap, leave the configured interval between separately launched missions.
+
+Browser captures are in [frontend/screenshots](frontend/screenshots).
