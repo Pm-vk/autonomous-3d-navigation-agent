@@ -36,7 +36,7 @@ function draw(){
   const corners=Array.from({length:8},(_,i)=>lo.map((n,j)=>i&(1<<j)?fitHi[j]:n));
   const unit=corners.map(project);
   const extent=i=>Math.max(...unit.map(p=>p[i]))-Math.min(...unit.map(p=>p[i]));
-  scale=Math.min((w-34)/Math.max(extent(0),1),(h-42)/Math.max(extent(1),1))*zoom;
+  scale=Math.min((w-34)/Math.max(extent(0),1),(h-58)/Math.max(extent(1),1))*zoom;
   function project(p){
     const [x,y,z]=p.map((n,i)=>n-center[i]);
     const a=x*Math.cos(yaw)-y*Math.sin(yaw), b=x*Math.sin(yaw)+y*Math.cos(yaw);
@@ -70,7 +70,7 @@ function draw(){
   const floor=z=>[[lo[0],lo[1],z],[hi[0],lo[1],z],[hi[0],hi[1],z],[lo[0],hi[1],z]];
   if(cap>=lo[2]&&cap<=hi[2]){
     ctx.setLineDash([5,5]);poly(floor(cap),'#9a795a',1,'#eab37d08');ctx.setLineDash([]);
-    const [x,y]=project(floor(cap)[0]);label('CAP '+cap+' m',x+4,y-5,'#f1bd7a');
+    const [x,y]=project(floor(cap)[0]);label('CAP '+cap+' m',x+12,y+12,'#f1bd7a');
   }
   const faces=[];
   for(const o of s.obstacles){
