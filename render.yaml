@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: navigator-ai
+    runtime: docker
+    plan: free
+    autoDeployTrigger: off
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: NAV_ENABLE_LIVE
+        value: "0"

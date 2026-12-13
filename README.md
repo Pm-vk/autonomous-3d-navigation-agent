@@ -125,8 +125,9 @@ python scripts/serve_frontend.py
 ```
 
 Open `http://127.0.0.1:8765`. Recorded mode reads the four completed live
-results and their captured execution traces. Mock mode replays the separate
-offline integration artifacts. Both modes run without an API key.
+results and their captured execution traces. Mock mode can replay the offline
+fixtures or run the selected workflow through the offline CLI. Both modes
+run without an API key.
 The viewport supports drag-to-orbit, wheel zoom, selectable route legends,
 and waypoint inspection. Focus the viewport and use arrows to orbit,
 `1`–`3` for camera presets, or `F` for fullscreen.
@@ -150,17 +151,45 @@ are rounded. An obstacle-free scene uses a finite JSON clearance sentinel.
 Planner search is bounded, and an infeasibility result requires a certificate.
 Exact sample-based diversity checks can dominate runtime on very long paths.
 
-The web workspace targets the local machine. Live mode is off by default.
-Browser sessions stay within one server instance and normally use temporary
-storage. Render requires additional deployment controls, a validated image,
-and redistribution permission for the assignment assets.
+## Docker and Render
+
+One container serves the dashboard and its API on the same origin. The
+existing CLI runs independently inside the same Python image. The server
+defaults to `127.0.0.1:8765` locally. The container binds `0.0.0.0`, defaults
+to port `10000`, and honors Render's `PORT`. `GET /healthz` checks the
+bundled assets and works without a provider or API key.
+
+```sh
+docker build -t navigator-ai:phase8 .
+docker run --rm --name navigator-ai --log-opt max-size=10m --log-opt max-file=3 \
+  -p 127.0.0.1:10000:10000 navigator-ai:phase8
+# In another terminal
+curl --fail http://localhost:10000/healthz
+docker run --rm --workdir /tmp navigator-ai:phase8 \
+  python /app/scripts/mock_workflows.py --out-dir /tmp/mock
+```
+
+Open `http://localhost:10000`. Recorded Live Results is the default and
+includes all four mandatory workflows. Offline Mock can run the same
+curated scenarios with a bounded worker and no quota usage. Hosted live
+execution defaults to off. Opting in requires HTTPS, a server-side
+password and a provider generation limit. Browser sessions and limits
+apply to a single process and reset on restart.
+
+After local Docker verification, redistribution clearance, and deployment
+approval, create a Render Docker web service from the approved branch.
+Use the repo-root Dockerfile, set `HOST=0.0.0.0` and `NAV_ENABLE_LIVE=0`,
+and configure `/healthz` as the health check. Render provides `PORT` and
+`RENDER_EXTERNAL_URL`. Keep auto-deploy off. See the
+[Phase 8 report](docs/PHASE_8.md) for exact steps, optional protected live
+configuration, and the current Docker verification blocker.
 
 ## Release roadmap
 
 [Phase 7](docs/IMPLEMENTATION_PLAN.md#phase-7--compliance-and-release-audit)
 records the completed compliance and security audit, 86 offline tests,
-updated browser screenshots and clean installation. [Phase 8](docs/IMPLEMENTATION_PLAN.md#phase-8--dockerization-and-render-deployment-preparation)
-prepares one locally tested Docker image for Render, with recorded mode
-by default and protected live execution as an opt-in.
+updated browser screenshots and clean installation. [Phase 8](docs/PHASE_8.md)
+adds the Docker configuration and hosted controls. Container runtime
+verification is pending Docker Desktop storage recovery.
 [Phase 9](docs/IMPLEMENTATION_PLAN.md#phase-9--final-packaging-and-submission)
 covers deployed URL verification, final ZIP preparation and submission.
