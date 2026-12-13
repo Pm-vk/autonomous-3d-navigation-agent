@@ -59,8 +59,8 @@ newer releases on a subsequent build.
 
 ## Local verification
 
-Once Docker Desktop storage is operational, build and run with the commands
-in the [README](../README.md#docker-and-render). Then run these checks.
+Build and run with the commands in the
+[README](../README.md#docker-and-render). Then run these checks.
 
 ```sh
 docker image inspect navigator-ai:phase8 --format '{{.Size}} bytes; user={{.Config.User}}'
@@ -83,20 +83,19 @@ workflow, isolate a route, change the camera view, and run a curated mock.
 
 | Check | Actual result |
 | --- | --- |
-| BuildKit build and base-image pull | Docker Desktop failed writing its containerd metadata database with an I/O error. |
-| Legacy builder | The daemon received the build context, then failed creating a build directory on its read-only filesystem. |
-| Image size, image layers, non-root runtime and in-container checks | Pending a successful build. Existing Docker workloads were left running. |
-| Hosted-mode HTTP server on macOS | `/healthz` returned HTTP 200. A live mission submission returned HTTP 403. |
-| Hosted-mode Chrome checks on macOS | Four genuine recordings and four mock replays loaded. Route isolation and camera controls changed the viewport. The offline execution button invoked the CLI for Case C and displayed infeasibility. |
-| Independent offline CLI and recorded verification | Four mock workflows completed. The offline verifier accepted all four existing genuine results, including Case C's separating wall at x = 5 m. |
+| Recovery and build | Guest ext4 logged I/O errors, an aborted journal and a read-only remount. macOS verified APFS successfully. An approved Docker Desktop restart restored writes. All six previously running workloads returned healthy. The latest guest mount still carries an ext4 error flag. |
+| Image | `docker build -t navigator-ai .` succeeded. Docker reported 44,804,477 bytes for the local arm64 image. Runtime UID and GID were both 10001. |
+| Image layers | Inspected the image configuration and all 17 layers. No configured credential values or excluded sensitive paths were found. All 10 required packaged datasets, schema, results and traces matched the source bytes. |
+| Docker HTTP and origin | With localhost port 8766 forwarded to container port 8765, the health check returned HTTP 200. The dashboard required `NAV_PUBLIC_ORIGIN=http://127.0.0.1:8766` to match the browser URL. Public live POST returned HTTP 403. |
+| Chrome against the Docker dashboard | The container served four genuine recordings and four mock replays. Route isolation and camera controls changed the viewport. Running mock Case C invoked the CLI and displayed infeasibility. |
+| Independent CLI checks in Docker | Four mock workflows completed. The offline verifier accepted all four genuine results, including Case C's separating wall at x = 5 m. |
 | Automated regression suite | 89 passed, including 3 added hosted-mode tests. |
 | Artifact preservation | No changes to the original datasets, schema, four live results or two historical JSONL traces. No Gemini requests were sent. |
 
 ## Render deployment after approval
 
-1. Repair Docker Desktop storage and complete the pending build, run and
-   image inspection checks. Verify redistribution permission and obtain
-   deployment approval before connecting or publishing the repository.
+1. Verify redistribution permission and obtain deployment approval before
+   connecting or publishing the repository.
 2. In Render, select **New → Blueprint** and choose the approved repository
    and branch. Use the root `render.yaml`. It defines one Docker web
    service, disables auto-deploy and uses `/healthz`. For manual setup

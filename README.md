@@ -176,20 +176,24 @@ execution defaults to off. Opting in requires HTTPS, a server-side
 password and a provider generation limit. Browser sessions and limits
 apply to a single process and reset on restart.
 
-After local Docker verification, redistribution clearance, and deployment
-approval, create a Render Docker web service from the approved branch.
+When the browser-facing Docker port or hostname differs from the internal
+listener, set `NAV_PUBLIC_ORIGIN` to the exact URL used in the browser.
+For example, use `NAV_PUBLIC_ORIGIN=http://127.0.0.1:8766` with
+`-p 127.0.0.1:8766:8765` and `PORT=8765`.
+
+After redistribution clearance and deployment approval, create a Render
+Docker web service from the approved branch.
 Use the repo-root Dockerfile, set `HOST=0.0.0.0` and `NAV_ENABLE_LIVE=0`,
 and configure `/healthz` as the health check. Render provides `PORT` and
 `RENDER_EXTERNAL_URL`. Keep auto-deploy off. See the
-[Phase 8 report](docs/PHASE_8.md) for exact steps, optional protected live
-configuration, and the current Docker verification blocker.
+[Phase 8 report](docs/PHASE_8.md) for exact steps, local Docker verification
+results, and optional protected live configuration.
 
 ## Release roadmap
 
 [Phase 7](docs/IMPLEMENTATION_PLAN.md#phase-7--compliance-and-release-audit)
 records the completed compliance and security audit, 86 offline tests,
 updated browser screenshots and clean installation. [Phase 8](docs/PHASE_8.md)
-adds the Docker configuration and hosted controls. Container runtime
-verification is pending Docker Desktop storage recovery.
+records successful local Docker verification and the hosted controls.
 [Phase 9](docs/IMPLEMENTATION_PLAN.md#phase-9--final-packaging-and-submission)
 covers deployed URL verification, final ZIP preparation and submission.
