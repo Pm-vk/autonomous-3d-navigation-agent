@@ -1,20 +1,23 @@
-"""Local Navigator AI workspace. Live generation is opt-in."""
+"""Serve the Navigator AI dashboard and its opt-in live workspace."""
 import argparse
+import base64
 import errno
+import hmac
+import json
+import os
 import re
 import signal
-import json
-from importlib.util import find_spec
-import os
 import subprocess
 import sys
 from collections import defaultdict
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import BoundedSemaphore, Lock, Thread
-from time import monotonic, sleep
+from threading import BoundedSemaphore, Event, Lock, Thread
+from time import monotonic
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +31,38 @@ TOKEN = re.compile(r"[a-f0-9]{32}")
 MAX_BODY_BYTES = 8192
 BODY_TIMEOUT = 5.0
 MAX_LOG_BYTES = 2 * 1024 * 1024
+MOCK_LOCK = Lock()
+
+
+def hosted_origin(value):
+    url = urlsplit(value)
+    if (url.scheme not in {"https", "http"} or not url.hostname or url.username is not None
+            or url.password is not None or url.path not in {"", "/"} or url.query or url.fragment
+            or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", url.netloc)):
+        raise ValueError("NAV_PUBLIC_ORIGIN must be a complete origin with no path.")
+    return f"{url.scheme}://{url.netloc}"
+
+
+def execute_mock(key):
+    if __package__:
+        from .mock_workflows import WORKFLOWS, script_document
+    else:
+        from mock_workflows import WORKFLOWS, script_document
+
+    _, _, request, turns = WORKFLOWS[list(CASES).index(key)]
+    case = CASES[key][2]
+    source = ROOT / f"datasets/case_{case}.json"
+    with TemporaryDirectory(prefix="navigator-mock-") as directory:
+        folder = Path(directory)
+        script, output = folder / "script.json", folder / "result.json"
+        script.write_text(json.dumps(script_document(turns)))
+        subprocess.run([sys.executable, str(ROOT / "run.py"), "--scene", str(source),
+                        "--request", request, "--out", str(output)], cwd=folder,
+                       env={"LLM_PROVIDER": "mock", "LLM_MOCK_SCRIPT": str(script),
+                            "PYTHONDONTWRITEBYTECODE": "1"},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, check=True)
+        events = groups([folder / "logs/agent.jsonl"])
+        return {"scene": read(source), "result": read(output), "events": events[0]}
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -55,21 +90,28 @@ class LocalServer(ThreadingHTTPServer):
 
 
 class Workspace:
-    def __init__(self, directory, environment, *, interval=0):
+    def __init__(self, directory, environment, *, interval=0, mission_limit=None):
         self.directory = Path(directory)
         self.environment = environment
         self.interval = interval
+        self.mission_limit = mission_limit
+        self.missions = 0
         self.next_start = 0.0
         self.lock = Lock()
         self.jobs = {}
         self.worker = None
+        self.stopping = Event()
+        self.child = None
 
     def submit(self, browser, case, request):
         with self.lock:
-            if self.worker and self.worker.is_alive():
+            if self.stopping.is_set() or (self.worker and self.worker.is_alive()):
                 return None
             if len(self.jobs) >= 32 and browser not in self.jobs:
                 raise ValueError("Workspace session limit reached. Restart the local server.")
+            if self.mission_limit is not None and self.missions >= self.mission_limit:
+                raise ValueError("Hosted live mission limit reached.")
+            self.missions += 1
             job = {"id": uuid4().hex, "state": "queued", "began": monotonic()}
             self.jobs[browser] = job
             self.worker = Thread(target=self.execute, args=(job, browser, case, request))
@@ -85,7 +127,8 @@ class Workspace:
             wait = max(0, self.next_start - monotonic())
             if wait:
                 job.update(state="waiting", resume=monotonic() + wait)
-                sleep(wait)
+                if self.stopping.wait(wait):
+                    return
             folder = self.directory / browser / case
             folder.mkdir(parents=True, exist_ok=True)
             scene_path = ROOT / f"datasets/case_{case}.json"
@@ -95,19 +138,44 @@ class Workspace:
             if log.exists() and log.stat().st_size >= MAX_LOG_BYTES:
                 log.replace(log.with_name("agent.previous.jsonl"))
             job.update(state="running", log=log, offset=log.stat().st_size if log.exists() else 0)
-            subprocess.run([sys.executable, str(ROOT / "run.py"), "--scene", str(scene_path),
-                            "--request", request, "--out", str(output), "--session", str(session)],
-                           cwd=folder, env=self.environment, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=600, check=True)
+            with self.lock:
+                if self.stopping.is_set():
+                    return
+                self.child = subprocess.Popen(
+                    [sys.executable, str(ROOT / "run.py"), "--scene", str(scene_path),
+                     "--request", request, "--out", str(output), "--session", str(session)],
+                    cwd=folder, env=self.environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                child = self.child
+            try:
+                if child.wait(timeout=180 if self.mission_limit is not None else 600) != 0:
+                    raise subprocess.SubprocessError("CLI failed")
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                raise
             job.update(state="finished", result=read(output),
                        scene=self.scene(browser, case))
         except subprocess.TimeoutExpired:
-            job.update(state="failed", error="Mission timed out after 10 minutes.")
+            job.update(state="failed", error="Mission exceeded the workspace execution timeout.")
         except (OSError, ValueError, subprocess.SubprocessError):
             job.update(state="failed", error="The local CLI did not produce a readable result.")
         finally:
             job["ended"] = monotonic()
             self.next_start = job["ended"] + self.interval
+
+    def close(self):
+        self.stopping.set()
+        with self.lock:
+            child = self.child
+        if child and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        if self.worker:
+            self.worker.join()
 
     def status(self, browser, identifier):
         job = self.jobs.get(browser, {}).copy()
@@ -153,9 +221,26 @@ class Handler(BaseHTTPRequestHandler):
     def local_origin(self):
         port = self.server.server_port
         hosts = self.headers.get_all("Host", [])
+        public = getattr(self.server, "public_origin", None)
+        if public:
+            return public if hosts == [urlsplit(public).netloc] else None
         if len(hosts) == 1 and hosts[0] in {f"127.0.0.1:{port}", f"localhost:{port}"}:
             return f"http://{hosts[0]}"
         return None
+
+    def authorize(self):
+        expected = getattr(self.server, "authorization", None)
+        if expected is None:
+            return True
+        supplied = self.headers.get_all("Authorization", [])
+        if len(supplied) == 1 and hmac.compare_digest(supplied[0].encode(), expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Navigator AI"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
 
     def read_body(self, size):
         deadline = monotonic() + BODY_TIMEOUT
@@ -187,9 +272,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data(json.dumps(payload).encode(), "application/json", status)
 
     def do_GET(self):
-        if self.local_origin() is None:
-            return self.data({"error": "Use the local workspace URL."}, 403)
         path = self.path.partition("?")[0]
+        if path == "/healthz":
+            ready = all((ROOT / name).is_file() for name in (
+                "frontend/index.html", "frontend/app.js", "frontend/style.css", "run.py",
+                "schema/result.schema.json", "logs/live_phase5.jsonl", "logs/live_phase5_flash_lite.jsonl",
+                *(f"results/{row[0]}" for row in CASES.values()),
+            ))
+            return self.data({"status": "ok" if ready else "unavailable"}, 200 if ready else 503)
+        if self.local_origin() is None:
+            return self.data({"error": "Use the configured workspace URL."}, 403)
+        if not self.authorize():
+            return
         if path == "/api/config":
             return self.data(self.server.config)
         if path.startswith("/api/scene/") and self.server.workspace:
@@ -224,11 +318,25 @@ class Handler(BaseHTTPRequestHandler):
         self.data({"error": "Resource unavailable."}, 404)
 
     def do_POST(self):
-        if self.path != "/api/live" or not self.server.workspace:
-            return self.data({"error": self.server.config["reason"]}, 403)
         origin = self.local_origin()
         if origin is None or self.headers.get_all("Origin", []) != [origin]:
-            return self.data({"error": "Use the local workspace URL to launch missions."}, 403)
+            return self.data({"error": "Use the configured workspace URL to launch missions."}, 403)
+        if not self.authorize():
+            return
+        if self.path.startswith("/api/mock/") and self.path.rsplit("/", 1)[-1] in CASES:
+            key = self.path.rsplit("/", 1)[-1]
+            if self.path != f"/api/mock/{key}" or self.headers.get("Transfer-Encoding") or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+                return self.data({"error": "Mock missions take no request body."}, 400)
+            if not MOCK_LOCK.acquire(blocking=False):
+                return self.data({"error": "A mock mission is already running."}, 409)
+            try:
+                return self.data(execute_mock(key))
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                return self.data({"error": "Offline mock mission did not finish."}, 502)
+            finally:
+                MOCK_LOCK.release()
+        if self.path != "/api/live" or not self.server.workspace:
+            return self.data({"error": self.server.config["reason"] or "Live execution is unavailable."}, 403)
         try:
             sizes = self.headers.get_all("Content-Length", [])
             if (len(sizes) != 1 or self.headers.get("Transfer-Encoding")
@@ -260,15 +368,31 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", default=os.getenv("HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=os.getenv("PORT", "8765"))
     parser.add_argument("--enable-live", action="store_true")
     parser.add_argument("--workspace-dir", type=Path, help="Reuse a private local dashboard session directory.")
     args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("PORT must be between 0 and 65535.")
+    hosted = args.host != "127.0.0.1"
+    try:
+        public = hosted_origin(os.getenv("NAV_PUBLIC_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL")
+                               or f"http://localhost:{args.port}") if hosted else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    enable_live = args.enable_live or os.getenv("NAV_ENABLE_LIVE") == "1"
+    password = os.getenv("NAV_LIVE_PASSWORD", "")
+    authorized = None
+    if hosted and enable_live and public.startswith("https://") and len(password) >= 16:
+        authorized = b"Basic " + base64.b64encode(("navigator:" + password).encode())
     environment = None
     config = {"live": False, "model": None,
               "reason": "Restart with python scripts/serve_frontend.py --enable-live."}
     interval = 0
-    if args.enable_live:
+    if hosted:
+        config["reason"] = "Hosted live execution is disabled."
+    if enable_live and (not hosted or authorized is not None):
         sys.path.insert(0, str(ROOT))
         from nav_agent.agent.provider import ProviderConfig, ProviderFailure
         from nav_agent.runtime.config import ConfigurationError, configured_provider, load_environment
@@ -284,6 +408,8 @@ def main():
                 raise ConfigurationError("Set LLM_MODEL to a model ID, separate from the credential.")
             if find_spec("jsonschema") is None:
                 raise ConfigurationError("Install CLI dependencies with python -m pip install -r requirements.txt.")
+            if hosted and (not provider.requests_per_minute or provider.requests_per_minute > 4):
+                raise ConfigurationError("Hosted live execution requires LLM_REQUESTS_PER_MINUTE from 1 to 4.")
             configured_provider(settings)
         except ConfigurationError as exc:
             config["reason"] = f"{exc} Correct the project .env and restart."
@@ -292,10 +418,11 @@ def main():
         else:
             config.update(live=True, model=provider.model, reason=None)
             environment = {**os.environ, **settings, "PYTHONDONTWRITEBYTECODE": "1"}
+            environment.pop("NAV_LIVE_PASSWORD", None)
             interval = 60 / provider.requests_per_minute if provider.requests_per_minute else 0
 
     try:
-        server = LocalServer(("127.0.0.1", args.port), Handler)
+        server = LocalServer((args.host, args.port), Handler)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             alternative = 8766 if args.port != 8766 else 8767
@@ -313,7 +440,9 @@ def main():
                          else TemporaryDirectory(prefix="navigator-workspace-"))
     with server, directory_context as directory:
         server.config = config
-        server.workspace = Workspace(directory, environment, interval=interval) if environment else None
+        server.public_origin = public
+        server.authorization = authorized if environment else None
+        server.workspace = Workspace(directory, environment, interval=interval, mission_limit=16 if hosted else None) if environment else None
         print(f"Navigator AI · http://127.0.0.1:{server.server_port} · "
               + (f"live enabled ({config['model']})" if config["live"] else config["reason"]), flush=True)
         try:
@@ -323,7 +452,7 @@ def main():
         finally:
             server.server_close()
             if server.workspace and server.workspace.worker:
-                server.workspace.worker.join()
+                server.workspace.close()
     return 0
 
 

@@ -1,12 +1,12 @@
 """Exercise the local HTTP boundary without opening sockets or a provider."""
 import io
+import json
 import unittest
-from unittest.mock import patch
 from contextlib import redirect_stderr
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from scripts.serve_frontend import Handler, LocalServer
+from scripts.serve_frontend import Handler, LocalServer, MOCK_LOCK
 
 
 class RequestSocket:
@@ -25,13 +25,51 @@ class RequestSocket:
 
 
 class WorkspaceHttpTests(unittest.TestCase):
-    def request(self, raw, workspace=None):
+    def request(self, raw, workspace=None, **settings):
         socket = RequestSocket(raw)
-        server = SimpleNamespace(server_port=8765, workspace=workspace, config={"live": bool(workspace),
+        server = SimpleNamespace(server_port=8765, workspace=workspace, **settings, config={"live": bool(workspace),
                                                                                   "reason": "Disabled"})
         with redirect_stderr(io.StringIO()) as log:
             Handler(socket, ("127.0.0.1", 12345), server)
         return bytes(socket.response), log.getvalue()
+
+    def test_hosted_auth_exact_origin_and_health(self):
+        workspace = Mock()
+        settings = {"public_origin": "https://nav.example", "authorization": b"Basic example"}
+        def request(method, path, extra=b""):
+            return self.request(
+                method + b" " + path + b" HTTP/1.1\r\nHost: nav.example\r\n" + extra + b"\r\n",
+                workspace, **settings,
+            )[0]
+
+        self.assertIn(b"200 OK", request(b"GET", b"/healthz"))
+        self.assertIn(b"401 Unauthorized", request(b"GET", b"/api/config"))
+        self.assertIn(b"401 Unauthorized", request(b"POST", b"/api/live", b"Origin: https://nav.example\r\n"))
+        self.assertIn(b"403 Forbidden", request(b"POST", b"/api/live",
+                      b"Origin: http://nav.example\r\nAuthorization: Basic example\r\n"))
+        self.assertIn(b"200 OK", request(b"GET", b"/api/config", b"Authorization: Basic example\r\n"))
+        workspace.submit.assert_not_called()
+
+    def test_hosted_mock_is_bounded_and_cannot_accept_arbitrary_body(self):
+        settings = {"public_origin": "https://nav.example"}
+        prefix = (b"POST /api/mock/c HTTP/1.1\r\nHost: nav.example\r\n"
+                  b"Origin: https://nav.example\r\n")
+        with MOCK_LOCK:
+            self.assertIn(b"409 Conflict", self.request(prefix + b"\r\n", **settings)[0])
+        with patch("scripts.serve_frontend.execute_mock", return_value={"events": []}) as mock:
+            self.assertIn(b"400 Bad Request", self.request(prefix + b"Content-Length: 2\r\n\r\n{}", **settings)[0])
+            self.assertIn(b"200 OK", self.request(prefix + b"Content-Length: 0\r\n\r\n", **settings)[0])
+            mock.assert_called_once_with("c")
+
+    def test_hosted_mock_case_c_uses_cli_without_provider_credentials(self):
+        request = (b"POST /api/mock/c HTTP/1.1\r\nHost: nav.example\r\n"
+                   b"Origin: https://nav.example\r\n\r\n")
+        response, _ = self.request(request, public_origin="https://nav.example")
+        headers, body = response.split(b"\r\n\r\n", 1)
+        self.assertIn(b"200 OK", headers)
+        payload = json.loads(body)
+        self.assertEqual(payload["result"]["status"], "infeasible")
+        self.assertTrue(any(event["event"] == "finalized" for event in payload["events"]))
 
     def test_rejects_untrusted_host_and_cross_origin_mutation(self):
         workspace = Mock()

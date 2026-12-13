@@ -178,7 +178,7 @@ function renderEvents(events){
 function modeHelp(mode){
   $('mode-info').textContent={
     recorded:'Recorded live · Previously captured Gemini executions.',
-    mock:'Offline mock · Deterministic replay. No API requests.',
+    mock:'Offline mock · Replay or execute the selected scripted workflow without a provider.',
     live:'Live execution · New requests using '+(configuration.model??'the configured provider')+'.',
   }[mode]+(configuration.live?'':' '+configuration.reason);
 }
@@ -224,8 +224,8 @@ async function load(execute=false){
   modeHelp(mode);
   $('elapsed').textContent='';
   $('mission').readOnly=!live;
-  $('command-help').textContent=live?'Session continues for this scene in this browser tab':mode==='mock'?'Offline scripted replay':'Previously captured live request';
-  $('execute').textContent=live?'Execute mission ↗':'Replay mission ↗';
+  $('command-help').textContent=live?'Session continues for this scene in this browser tab':mode==='mock'?'Offline scripted workflow':'Previously captured live request';
+  $('execute').textContent=live?'Execute mission ↗':mode==='mock'?'Run offline mock ↗':'Replay mission ↗';
   if(live&&!execute){
     data=null;sceneView=null;draw();
     for(const id of ['bounds','constraints','obstacles','route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();
@@ -250,7 +250,7 @@ async function load(execute=false){
   draw();
   for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();
   try{
-    const payload=live?await runLive(key):await fetchJson('/api/replay/'+mode+'/'+key);
+    const payload=live?await runLive(key):mode==='mock'&&execute?await fetchJson('/api/mock/'+key,{method:'POST'}):await fetchJson('/api/replay/'+mode+'/'+key);
     if(revision!==serial)return;
     data=payload;selected=Math.max(0,data.result.routes.findIndex(r=>r.id===data.result.recommended_route_id));point=-1;
     $('mission').value=data.result.request;render();
