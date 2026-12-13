@@ -13,10 +13,9 @@ from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic, sleep
 from uuid import uuid4
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -26,6 +25,33 @@ CASES = {
     "c": ("result_C.json", "mock_result_C.json", "c"),
 }
 TOKEN = re.compile(r"[a-f0-9]{32}")
+MAX_BODY_BYTES = 8192
+BODY_TIMEOUT = 5.0
+MAX_LOG_BYTES = 2 * 1024 * 1024
+
+
+class LocalServer(ThreadingHTTPServer):
+    """Keep HTTP concurrency bounded independently of the single mission worker."""
+
+    def __init__(self, address, handler):
+        self.connections = BoundedSemaphore(16)
+        super().__init__(address, handler)
+
+    def process_request(self, request, address):
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.connections.release()
 
 
 class Workspace:
@@ -63,9 +89,11 @@ class Workspace:
             folder = self.directory / browser / case
             folder.mkdir(parents=True, exist_ok=True)
             scene_path = ROOT / f"datasets/case_{case}.json"
-            output = folder / (job["id"] + ".json")
+            output = folder / "latest.json"
             session = folder / "session.json"
             log = folder / "logs/agent.jsonl"
+            if log.exists() and log.stat().st_size >= MAX_LOG_BYTES:
+                log.replace(log.with_name("agent.previous.jsonl"))
             job.update(state="running", log=log, offset=log.stat().st_size if log.exists() else 0)
             subprocess.run([sys.executable, str(ROOT / "run.py"), "--scene", str(scene_path),
                             "--request", request, "--out", str(output), "--session", str(session)],
@@ -78,14 +106,15 @@ class Workspace:
         except (OSError, ValueError, subprocess.SubprocessError):
             job.update(state="failed", error="The local CLI did not produce a readable result.")
         finally:
-            self.next_start = monotonic() + self.interval
+            job["ended"] = monotonic()
+            self.next_start = job["ended"] + self.interval
 
     def status(self, browser, identifier):
         job = self.jobs.get(browser, {}).copy()
         if job.get("id") != identifier:
             return None
         result = {key: job[key] for key in ("state", "result", "scene", "error") if key in job}
-        result["elapsed_ms"] = (monotonic() - job["began"]) * 1000
+        result["elapsed_ms"] = ((job["ended"] if "ended" in job else monotonic()) - job["began"]) * 1000
         if job["state"] == "waiting":
             result["wait_ms"] = max(0, (job["resume"] - monotonic()) * 1000)
         events = []
@@ -113,11 +142,44 @@ def groups(paths):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = BODY_TIMEOUT
+
+    def log_request(self, code="-", size="-"):
+        self.log_message("HTTP response %s (%s bytes)", code, size)
+
+    def log_error(self, *_):
+        self.log_message("HTTP protocol error")
+
+    def local_origin(self):
+        port = self.server.server_port
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) == 1 and hosts[0] in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            return f"http://{hosts[0]}"
+        return None
+
+    def read_body(self, size):
+        deadline = monotonic() + BODY_TIMEOUT
+        body = bytearray()
+        while len(body) < size:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            self.connection.settimeout(remaining)
+            chunk = self.rfile.read1(size - len(body))
+            if not chunk:
+                raise ValueError("Incomplete request body")
+            body.extend(chunk)
+        return json.loads(body)
+
     def send_data(self, data, content_type, status=200):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -125,7 +187,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data(json.dumps(payload).encode(), "application/json", status)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        if self.local_origin() is None:
+            return self.data({"error": "Use the local workspace URL."}, 403)
+        path = self.path.partition("?")[0]
         if path == "/api/config":
             return self.data(self.server.config)
         if path.startswith("/api/scene/") and self.server.workspace:
@@ -162,19 +226,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/api/live" or not self.server.workspace:
             return self.data({"error": self.server.config["reason"]}, 403)
-        if self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}":
+        origin = self.local_origin()
+        if origin is None or self.headers.get_all("Origin", []) != [origin]:
             return self.data({"error": "Use the local workspace URL to launch missions."}, 403)
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
+            sizes = self.headers.get_all("Content-Length", [])
+            if (len(sizes) != 1 or self.headers.get("Transfer-Encoding")
+                    or self.headers.get_content_type() != "application/json"):
                 raise ValueError
-            payload = json.loads(self.rfile.read(size))
+            size = int(sizes[0])
+            if size > MAX_BODY_BYTES:
+                return self.data({"error": "Mission request exceeds 8192 bytes."}, 413)
+            if size <= 0:
+                raise ValueError
+            payload = self.read_body(size)
             _, _, case = CASES[payload["case"]]
             request, browser = payload["request"], payload["browser"]
             if (not isinstance(request, str) or not request.strip() or len(request) > 4000
                     or not isinstance(browser, str) or not TOKEN.fullmatch(browser)):
                 raise ValueError
-        except (ValueError, TypeError, KeyError):
+        except TimeoutError:
+            return self.data({"error": "Mission request body timed out."}, 408)
+        except (ValueError, TypeError, KeyError, RecursionError):
             return self.data({"error": "Select a scene and enter a valid mission."}, 400)
         try:
             identifier = self.server.workspace.submit(browser, case, request)
@@ -222,7 +295,7 @@ def main():
             interval = 60 / provider.requests_per_minute if provider.requests_per_minute else 0
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = LocalServer(("127.0.0.1", args.port), Handler)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             alternative = 8766 if args.port != 8766 else 8767

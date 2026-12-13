@@ -259,6 +259,21 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertEqual(select_distinct(routes), routes[1:])
 
+    def test_ranks_reanchor_after_diversity_removes_the_primary_anchor(self):
+        a, b, c, d = (
+            MeasuredRoute(((0, y, z), (1, y, z)), RouteMetrics(length, clearance))
+            for (y, z), (length, clearance) in zip(
+                ((0, 0), (1.3, 0), (-0.65, 1.126), (-0.65, -1.126)),
+                ((5, 1), (5.0009, 0.8), (5.0017, 2), (8, 0.5)),
+            )
+        )
+        pool = CandidatePool(public("a"))
+        ordered = rank_routes((a, b, c, d), "shortest")
+        self.assertEqual(ordered, (a, b, c, d))
+        self.assertEqual(select_distinct(ordered), (b, c, d))
+        with patch.object(pool, "ranked", return_value=ordered):
+            self.assertEqual(pool.select(), (c, b, d))
+
     def test_ranking_anchored_ties_secondary_waypoints_and_lexical_order(self):
         paths = [((0, i, 0), (1, i, 0)) for i in range(4)]
         a, b, c, d = (

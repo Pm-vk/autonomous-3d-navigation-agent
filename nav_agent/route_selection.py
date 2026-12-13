@@ -170,4 +170,7 @@ class CandidatePool:
         return rank_routes(self._routes.values(), self._scene.preference)
 
     def select(self) -> tuple[MeasuredRoute, ...]:
-        return select_distinct(self.ranked())
+        selected = select_distinct(self.ranked())
+        # Diversity can remove the anchor of a primary tie group. Anchor
+        # again on the returned subset so its ranks follow the result rules.
+        return rank_routes(selected, self._scene.preference)

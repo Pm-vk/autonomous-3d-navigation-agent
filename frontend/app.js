@@ -191,10 +191,16 @@ async function fetchJson(url, options){
 async function runLive(key){
   const {job}=await fetchJson('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({case:key,request:$('mission').value,browser})});
+  let eventCount=-1;
   for(;;){
     const update=await fetchJson('/api/live/'+browser+'/'+job);
     $('elapsed').textContent=milliseconds(update.elapsed_ms);
-    renderEvents(update.events);
+    if(update.events.length!==eventCount){
+      const timeline=$('timeline'), scroll=timeline.scrollTop;
+      renderEvents(update.events);
+      timeline.scrollTop=scroll;
+      eventCount=update.events.length;
+    }
     if(update.state==='finished')return update;
     if(update.state==='failed')throw Error(update.error);
     const last=update.events.at(-1);
@@ -210,7 +216,11 @@ async function runLive(key){
 async function load(execute=false){
   if(active)return;
   stopTraversal();
-  const revision=++serial, mode=$('mode').value, key=$('scene').value, live=mode==='live';
+  const revision=++serial, mode=$('mode').value, live=mode==='live';
+  const clearanceReplay=$('scene').querySelector('[value=clearance]');
+  clearanceReplay.hidden=live;
+  if(live&&$('scene').value==='clearance')$('scene').value='b';
+  const key=$('scene').value;
   modeHelp(mode);
   $('elapsed').textContent='';
   $('mission').readOnly=!live;
@@ -231,7 +241,14 @@ async function load(execute=false){
   }
   $('status').textContent=live?'MISSION RUNNING':'LOADING MISSION';$('status').classList.remove('bad');$('execute').disabled=true;
   $('mode').disabled=live;$('scene').disabled=live;
-  if(live){active=true;$('mission').readOnly=true;data=null;$('traverse').disabled=true;$('route-count').textContent='';draw();for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();}
+  if(live){active=true;$('mission').readOnly=true;}
+  else{
+    sceneView=null;
+    for(const id of ['bounds','constraints','obstacles'])$(id).replaceChildren();
+  }
+  data=null;$('traverse').disabled=true;$('route-count').textContent='';$('event-count').textContent='';
+  draw();
+  for(const id of ['route-list','detail','legend','timeline','metrics'])$(id).replaceChildren();
   try{
     const payload=live?await runLive(key):await fetchJson('/api/replay/'+mode+'/'+key);
     if(revision!==serial)return;
