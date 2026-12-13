@@ -25,7 +25,8 @@
 
 Phases 1–6 are implemented locally. See the [planning engine](PHASE_2.md),
 [agent](PHASE_3.md), [CLI and sessions](PHASE_4.md), and
-[live verification report](PHASE_5.md). Phase 7 is next.
+[live verification report](PHASE_5.md). The [Phase 7 audit](PHASE_7.md) is
+complete. Phase 8 Docker work is next.
 
 ## Phase 7 — Compliance and release audit
 

@@ -71,3 +71,12 @@ before accepting any of its routes.
 - Earlier schema-valid provider errors remain in `results/live/attempts/`.
   See [Phase 5](PHASE_5.md) for measurements and reproduction commands.
   Final packaging remains pending.
+
+## Phase 7 audit
+
+The [28-check compliance matrix](PHASE_7.md#compliance-matrix) ties each PDF
+and schema requirement to implementation, tests and live evidence.
+All four recorded workflows revalidated, and a documented clean install
+passed 86 offline tests. The developer's ignored provider configuration
+stays outside clean exports. Redistribution permission, Docker and Render
+verification, and final packaging remain separate release gates.

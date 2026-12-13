@@ -1,8 +1,14 @@
-# Autonomous 3D Navigation AI Agent
+# Navigator AI · Autonomous 3D Navigation
 
 The agent plans routes through bounded 3D scenes. A tool-capable model chooses
 actions, and deterministic code checks each segment, computes metrics, and
 ranks up to three distinct routes.
+
+![Navigator AI showing recorded Case A with validated routes around an obstacle](frontend/screenshots/1440x900.png)
+
+[1920 px desktop](frontend/screenshots/1920x1080.png) ·
+[768 px tablet](frontend/screenshots/768x1024.png) ·
+[390 px mobile](frontend/screenshots/390x844.png)
 
 ## Install and configure
 
@@ -12,11 +18,12 @@ Python 3.11 or later on macOS or Linux.
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
+test -f .env || cp .env.example .env
 chmod 600 .env
 ```
 
-Set the provider settings in `.env` or the process environment. The CLI
+Recorded replay and the offline suite require no API key. For live use, set
+the provider settings in `.env` or the process environment. The CLI
 loads the working directory's `.env` as data. Explicit `LLM_*` process
 variables override values in the file. The loader does not run shell syntax,
 expand variables, or consult legacy variables such as `OPENAI_API_KEY`.
@@ -55,40 +62,59 @@ supplied Draft 2020-12 schema and atomically replaced. The command returns
 nonzero when it cannot write one. Structured events append to
 `logs/agent.jsonl` from the working directory.
 
+## Architecture
+
 ```mermaid
 flowchart LR
-    CLI --> Config[Provider configuration]
-    CLI --> Session[Versioned session]
-    Config --> Agent[Tool-calling agent]
-    Session --> Agent
-    Agent --> Tools[Deterministic planning and validation]
-    Agent --> Result[Schema check and atomic result file]
-    Agent --> Logs[JSONL execution events]
-    Result --> Session
+    Browser[Browser dashboard] --> Web[Loopback Python HTTP server]
+    Web -->|Recorded or mock replay| Evidence[Saved results and JSONL traces]
+    Web -->|Opt-in live mission| CLI[run.py subprocess]
+    Terminal[Terminal] --> CLI
+    CLI --> Agent[Tool-calling agent]
+    Agent <-->|Native tool calls and responses| Model[Configured provider]
+    Agent --> Geometry[Deterministic planning, validation and ranking]
+    CLI <-->|Opt-in versioned state| Session[Session JSON with file lock]
+    CLI --> Output[Schema-checked result and JSONL events]
 ```
+
+The browser renders backend geometry and metrics. The agent selects tools,
+and the deterministic backend owns route generation, validation and ranking.
+The web worker serializes mission submissions and polls only its own job
+events. The terminal CLI remains the assignment entry point.
 
 ## Verify offline
 
 ```sh
-python -m unittest discover -s tests -q
+python -m unittest discover -s tests -v
 python scripts/mock_workflows.py --out-dir /tmp/navigation-mock
+cat logs/live_phase5.jsonl logs/live_phase5_flash_lite.jsonl > /tmp/navigation-live.jsonl
+python scripts/verify_live.py --trace /tmp/navigation-live.jsonl
 ```
 
 The mock script runs four independent CLI processes, sharing one session
 for the first three requests. Its outputs are visibly labeled as offline.
+The independent verifier uses the supplied schema and recomputes geometry,
+diversity, rank and C's proof from the saved artifacts.
+
 See [Phase 4](docs/PHASE_4.md) for the session format, error and rollback
 semantics, logging, ranking audit, and commands prepared for the live
 submission runs. See [the planner design](docs/PHASE_2.md) and
 [agent design](docs/PHASE_3.md) for algorithms, measured scaling, and limits.
 
-## Live submission status
+## Verified live results and performance
 
-All four mandatory production CLI workflows completed. Case A and the Case B
-obstacle/altitude update used Gemini 3.8 Flash. The B clearance request and
-independent Case C used Gemini 3.5 Flash-Lite. The
-[Phase 5 report](docs/PHASE_5.md) records independent verification,
-provider usage, throttling, and both genuine live traces. Earlier provider
-errors remain in `results/live/attempts/`.
+| Workflow | Status | Routes | Rank 1 length / clearance | Recorded end-to-end | Provider HTTP | Planner tools |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| A, shortest | ok | 3 | 10.071 m / 0.500 m | 39.563 s | 39.412 s | 44.815 ms |
+| B, obstacle and altitude update | ok | 3 | 10.071 m / 0.500 m | 19.724 s | 19.522 s | 84.566 ms |
+| B, greatest clearance | ok | 3 | 18.000 m / 3.000 m | 96.912 s | 29.453 s | 65.881 ms |
+| C, independent | infeasible | 0 | — | 78.009 s | 14.428 s | 211.526 ms |
+
+A and B used Gemini 3.8 Flash. B clearance and C used Gemini 3.5 Flash-Lite,
+with recorded throttle waits of 67.317 s and 63.350 s. These numbers describe
+the saved executions. Current latency depends on provider and pacing.
+The [Phase 5 report](docs/PHASE_5.md) links the timestamps, token counts,
+and earlier provider failures.
 
 ## Navigator AI workspace
 
@@ -105,16 +131,10 @@ The viewport supports drag-to-orbit, wheel zoom, selectable route legends,
 and waypoint inspection. Focus the viewport and use arrows to orbit,
 `1`–`3` for camera presets, or `F` for fullscreen.
 
-To submit a natural-language request to your configured provider, start
-the server with `--enable-live`. Each submitted mission invokes the production CLI, with isolated output
-and incremental execution logs. Recorded B workflows show the original
-shared-session results. Live mode observes the configured request spacing
-between missions launched from the same workspace.
-
-Browser captures are in [frontend/screenshots](frontend/screenshots).
-
-For live mode, stop the previous workspace with Ctrl+C and start it again
-with `python scripts/serve_frontend.py --enable-live`. If port 8765 is occupied
+To use the configured provider, stop the previous workspace with Ctrl+C
+and start `python scripts/serve_frontend.py --enable-live`. Each live mission
+uses the production CLI with isolated output and incremental execution events.
+The worker observes configured request spacing between missions. If port 8765 is occupied
 by another service, add `--port 8766` and open the URL printed by the server.
 The live workspace keeps one temporary session per browser tab and base
 dataset until the server stops. Keep the same base dataset selected for
@@ -122,11 +142,24 @@ follow-up requests. Recorded and mock replays leave those sessions alone.
 The amber clearance overlay shows a horizontal slice at each obstacle's
 mid-height. Deterministic 3D validation continues to govern route validity.
 
+## Assumptions and limits
+
+The drone is a point and obstacles are axis-aligned boxes. Geometry and
+ranking use metre units and full computed precision. Only reported metrics
+are rounded. An obstacle-free scene uses a finite JSON clearance sentinel.
+Planner search is bounded, and an infeasibility result requires a certificate.
+Exact sample-based diversity checks can dominate runtime on very long paths.
+
+The web workspace targets the local machine. Live mode is off by default.
+Browser sessions stay within one server instance and normally use temporary
+storage. Render requires additional deployment controls, a validated image,
+and redistribution permission for the assignment assets.
+
 ## Release roadmap
 
 [Phase 7](docs/IMPLEMENTATION_PLAN.md#phase-7--compliance-and-release-audit)
-covers assignment compliance, security review, offline tests, documentation
-and clean installation. [Phase 8](docs/IMPLEMENTATION_PLAN.md#phase-8--dockerization-and-render-deployment-preparation)
+records the completed compliance and security audit, 86 offline tests,
+updated browser screenshots and clean installation. [Phase 8](docs/IMPLEMENTATION_PLAN.md#phase-8--dockerization-and-render-deployment-preparation)
 prepares one locally tested Docker image for Render, with recorded mode
 by default and protected live execution as an opt-in.
 [Phase 9](docs/IMPLEMENTATION_PLAN.md#phase-9--final-packaging-and-submission)
